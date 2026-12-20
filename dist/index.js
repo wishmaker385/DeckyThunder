@@ -34,6 +34,7 @@ const browseMods = callable("browse_mods");
 const installMod = callable("install_mod");
 const updateAllMods = callable("update_all_mods");
 const toggleMod = callable("toggle_mod");
+const setAllModsEnabled = callable("set_all_mods_enabled");
 const uninstallMod = callable("uninstall_mod");
 const importProfileCode = callable("import_profile_code");
 const exportProfileCode = callable("export_profile_code");
@@ -534,6 +535,36 @@ function SidebarContent() {
                   }),
               })
             ),
+            h(
+              DFL.PanelSectionRow,
+              { key: "profile-create" },
+              h(
+                DFL.ButtonItem,
+                {
+                  layout: "below",
+                  disabled: !!busy || !community,
+                  description: "Quickly add & switch to a new profile",
+                  onClick: () =>
+                    showTextInput({
+                      title: "New Profile",
+                      description: `Create a profile for ${activeGame?.displayName || community}:`,
+                      placeholder: "Profile name (e.g. Testing)",
+                      okText: "Create",
+                      onOK: (name) => {
+                        const trimmed = (name || "").trim();
+                        if (!trimmed) return;
+                        withBusy("profile-create", async () => {
+                          const r = await createProfile(community, trimmed);
+                          if (!r.ok) throw new Error(r.error);
+                          await loadAll(community);
+                          toast("Profile Created", `${r.activeProfile || trimmed}`);
+                        });
+                      },
+                    }),
+                },
+                busy === "profile-create" ? "Creating..." : "New Profile"
+              )
+            ),
           ]
     ),
 
@@ -889,6 +920,54 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
                 }),
             },
             busy === "update-all" ? "Updating..." : `Update All (${updatesCount})`
+          )
+        ),
+      mods.length > 0 &&
+        h(
+          DFL.Field,
+          {
+            label: "Bulk Toggle Mods",
+            description: "Enable or disable all plugins at once (keeps modloader pack active).",
+            childrenContainerWidth: "fixed",
+          },
+          h(
+            DFL.Focusable,
+            {
+              "flow-children": "horizontal",
+              style: { display: "flex", gap: "8px", alignItems: "center" },
+            },
+            h(
+              DFL.DialogButton,
+              {
+                className: "dt-btn-auto",
+                disabled: !!busy,
+                style: { width: "auto", minWidth: "110px" },
+                onClick: () =>
+                  runTask("enable-all", async () => {
+                    const r = await setAllModsEnabled(community, profile, true);
+                    if (!r.ok) throw new Error(r.error);
+                    toast("Mods Enabled", `Enabled ${r.changedCount || 0} mod(s) in "${profile}".`);
+                    await onRefresh();
+                  }),
+              },
+              busy === "enable-all" ? "Enabling..." : "Enable All"
+            ),
+            h(
+              DFL.DialogButton,
+              {
+                className: "dt-btn-auto",
+                disabled: !!busy,
+                style: { width: "auto", minWidth: "110px" },
+                onClick: () =>
+                  runTask("disable-all", async () => {
+                    const r = await setAllModsEnabled(community, profile, false);
+                    if (!r.ok) throw new Error(r.error);
+                    toast("Mods Disabled", `Disabled ${r.changedCount || 0} mod(s) in "${profile}".`);
+                    await onRefresh();
+                  }),
+              },
+              busy === "disable-all" ? "Disabling..." : "Disable All"
+            )
           )
         ),
       h(

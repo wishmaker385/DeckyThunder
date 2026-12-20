@@ -106,6 +106,15 @@ class ModInstaller:
     def _get_loader(self, game_record: dict) -> str:
         return (game_record.get("packageLoader") or "bepinex").lower()
 
+    def _is_loader_pack_name(self, full_name: str, loader: str) -> bool:
+        fn_low = (full_name or "").lower()
+        if self.ecosystem is not None and self.ecosystem.get_modloader_mapping(full_name, loader):
+            return True
+        return any(
+            k in fn_low
+            for k in ("bepinexpack", "melonloader", "shimloader", "lovely", "returnofmodding", "hell2modding")
+        )
+
     def _detect_modloader_pack(
         self, full_name: str, cache_dir: str, loader: str
     ) -> Optional[Dict[str, str]]:
@@ -708,11 +717,7 @@ class ModInstaller:
 
     def _remove_mod_files(self, profile_dir: str, full_name: str, game_record: Optional[dict] = None) -> None:
         loader = self._get_loader(game_record or {})
-        fn_low = (full_name or "").lower()
-        is_pack = bool(
-            (self.ecosystem and self.ecosystem.get_modloader_mapping(full_name, loader))
-            or any(k in fn_low for k in ("bepinexpack", "melonloader", "shimloader", "lovely", "returnofmodding", "hell2modding"))
-        )
+        is_pack = self._is_loader_pack_name(full_name, loader)
 
         recorded = self._read_recorded_files(profile_dir, full_name)
         for rel in recorded:
@@ -813,6 +818,48 @@ class ModInstaller:
             self._record_installed_files(profile_dir, full_name, updated)
         self.r2_store.write_mods(internal_name, profile_name, mods)
         return {"ok": True, "name": full_name, "enabled": bool(enabled)}
+
+    def set_all_mods_enabled(
+        self,
+        game_record: dict,
+        profile_name: str,
+        enabled: bool,
+        include_loader: bool = False,
+    ) -> Dict[str, Any]:
+        """Enable or disable all installed mods in profile_name in a single pass."""
+        internal_name = game_record["internalFolderName"]
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        mods = self.r2_store.read_mods(internal_name, profile_name)
+        loader = self._get_loader(game_record)
+        want = bool(enabled)
+
+        changed = 0
+        skipped_loader = 0
+        for mod in mods:
+            name = mod.get("name")
+            if not name:
+                continue
+            if not include_loader and self._is_loader_pack_name(name, loader):
+                skipped_loader += 1
+                continue
+            if bool(mod.get("enabled", True)) == want:
+                continue
+            mod["enabled"] = want
+            recorded = self._read_recorded_files(profile_dir, name)
+            updated = self._apply_toggle_state(profile_dir, name, recorded, enabled=want, loader=loader)
+            if recorded:
+                self._record_installed_files(profile_dir, name, updated)
+            changed += 1
+
+        if changed > 0:
+            self.r2_store.write_mods(internal_name, profile_name, mods)
+        return {
+            "ok": True,
+            "enabled": want,
+            "changedCount": changed,
+            "skippedLoader": skipped_loader,
+            "totalMods": len(mods),
+        }
 
     def uninstall_mod(self, game_record: dict, profile_name: str, full_name: str) -> Dict[str, Any]:
         internal_name = game_record["internalFolderName"]

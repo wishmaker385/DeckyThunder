@@ -384,6 +384,18 @@ class Plugin:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    async def set_all_mods_enabled(
+        self, community: str, profile_name: str, enabled: bool
+    ) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            game_rec, _ = self._resolve_game_and_steam(community)
+            return self.installer.set_all_mods_enabled(game_rec, profile_name, enabled)
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     async def uninstall_mod(self, community: str, profile_name: str, full_name: str) -> Dict[str, Any]:
         def _work() -> Dict[str, Any]:
             game_rec, _ = self._resolve_game_and_steam(community)

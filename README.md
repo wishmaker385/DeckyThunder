@@ -27,7 +27,7 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 ### Full-Screen Game Mode Mod Manager (`/decky-thunder`)
 - **Installed Tab:**
   - Filter by name/author or status (`All`, `Updates Available`, `Enabled Only`, `Disabled Only`).
-  - One-click **Update All** button and per-mod **Update** buttons (preserving enabled/disabled state).
+  - One-click **Enable All / Disable All** buttons (keeps modloader pack active while toggling plugins) plus **Update All** and per-mod **Update** buttons (preserving enabled/disabled state).
   - Toggle mods on/off or uninstall them while preserving user config files and ReturnOfModding cache folders.
 - **Browse Thunderstore Tab:**
   - Search packages (with Enter or automatic debounced search), sort (`Most Downloaded`, `Highest Rated`, `Recently Updated`, `Name`), filter by game-specific **Categories** and package state (`All`, `Installed`, `Updates Available`, `Pinned`), and toggle NSFW visibility.
@@ -40,7 +40,7 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
   - Switch between Native/Flatpak/Custom `r2modmanPlus-local` folders, set default List/Grid & Thumbnail preferences, and force-refresh Thunderstore caches.
 
 ### Quick Access Menu (QAM) & Steam Launch Integration
-- Switch the active game and profile right from the Decky sidebar.
+- Switch the active game and profile (or quickly create a **New Profile**) right from the Decky sidebar.
 - **Multi-Loader Launch Injection & Proxy Sync:** Auto-detects `packageLoader` and ships the exact proxy DLL (`winhttp.dll`, `version.dll`, `dwmapi.dll`, `winmm.dll`, `d3d12.dll`) plus loader runtime files (`doorstop_config.ini`, `.doorstop_version`, `UE4SS.dll`, `UE4SS-settings.ini`, `dobby.dll`) into the game directory, generating matching `WINEDLLOVERRIDES` and CLI flags (including Doorstop v3 vs v4 auto-detection).
 - **Apply Modded Args / Restore Vanilla Args:** Backs up existing launch options and persists updates directly into Steam's `userdata/*/config/localconfig.vdf` as well as Steam's live in-memory `AppDetails` store.
 - **Launch Modded:** Syncs shims, applies launch options, closes side menus, and launches the game directly inside Game Mode.

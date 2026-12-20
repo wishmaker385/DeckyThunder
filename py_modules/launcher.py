@@ -1,12 +1,33 @@
 """Loader proxy/shim synchronization and Steam launch option generation."""
 
 import os
+import re
 import shlex
 import shutil
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .r2_store import R2Store
 from .utils import chown_path, get_target_user_info, parse_semver
+
+KNOWN_VALUE_MOD_FLAGS: Tuple[str, ...] = (
+    "--doorstop-enabled",
+    "--doorstop-enable",
+    "--doorstop-target-assembly",
+    "--doorstop-target",
+    "--doorstop-clr-corlib-dir",
+    "--doorstop-clr-runtime-coreclr-path",
+    "--doorstop-mono-dll-search-path-override",
+    "--r2profile",
+    "--melonloader.basedir",
+    "--mod-dir",
+    "--pak-dir",
+    "--cfg-dir",
+    "--overlay-dir",
+    "--rom_modding_root_folder",
+)
+
+KNOWN_PROXY_STEMS: Tuple[str, ...] = ("winhttp", "winmm", "dwmapi", "d3d12", "version")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
 
 PROXY_CANDIDATES_BY_LOADER: Dict[str, Tuple[str, ...]] = {
     "bepinex": ("winhttp.dll", "version.dll"),
@@ -426,9 +447,217 @@ def build_launch_info(
         "preloaderExists": loader_ready if loader not in ("bepinex", "bepinex-il2cpp") else preloader_exists,
         "loaderReady": loader_ready,
         "proxyDll": proxy_dll,
+        "proxyStem": proxy_stem,
         "proxyReady": proxy_ready,
         "winhttpReady": proxy_ready,
         "gameDir": game_dir,
         "syncedFiles": shim_info["syncedFiles"],
         "warnings": warnings,
     }
+
+
+def _tokenize_launch_options(launch_str: str) -> List[str]:
+    text = (launch_str or "").strip()
+    if not text:
+        return []
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _quote_steam_token(tok: str) -> str:
+    """Format a Steam launch option token cleanly without breaking ~/ tilde or ENV=VAL."""
+    m = _ENV_ASSIGN_RE.match(tok)
+    if m:
+        eq = tok.index("=")
+        name, val = tok[:eq], tok[eq + 1:]
+        if not val:
+            return f'{name}=""'
+        if any(c in val for c in (' ', '\t', ';', ',', '=', '"', "'", '$', '(', ')', '&', '|', '<', '>')):
+            escaped = val.replace('"', '\\"')
+            return f'{name}="{escaped}"'
+        return tok
+    if not any(c in tok for c in (' ', '\t', ';', '"', "'", '$', '(', ')', '&', '|', '<', '>')):
+        return tok
+    escaped = tok.replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _split_around_command(tokens: List[str]) -> Tuple[List[str], List[str]]:
+    """Split tokens into (before_%command%, after_%command%)."""
+    for idx, tok in enumerate(tokens):
+        if tok == "%command%":
+            return tokens[:idx], tokens[idx + 1:]
+    # Without %command%, Steam treats leading ENV=VAL as args unless %command% is added; keep all as after_cmd.
+    return [], list(tokens)
+
+
+def _strip_mod_tokens(
+    launch_str: str,
+    proxy_stems: Optional[Iterable[str]] = None,
+) -> Tuple[List[str], List[str], List[str]]:
+    """Strip only DeckyThunder-managed env overrides, wrappers, and flags from launch_str."""
+    stems_low = {s.lower() for s in (proxy_stems if proxy_stems is not None else KNOWN_PROXY_STEMS) if s}
+    tokens = _tokenize_launch_options(launch_str)
+    before_raw, after_raw = _split_around_command(tokens)
+
+    env_tokens: List[str] = []
+    wrapper_tokens: List[str] = []
+    seen_wrappers_ended = False
+
+    for tok in before_raw:
+        if not seen_wrappers_ended and _ENV_ASSIGN_RE.match(tok):
+            eq = tok.index("=")
+            var_name, var_val = tok[:eq], tok[eq + 1:]
+            if var_name == "WINEDLLOVERRIDES":
+                kept_entries: List[str] = []
+                for entry in var_val.split(";"):
+                    part = entry.strip()
+                    if not part:
+                        continue
+                    dll_name = part.split("=", 1)[0].strip().lower()
+                    if dll_name.endswith(".dll"):
+                        dll_name = dll_name[:-4]
+                    if dll_name in stems_low:
+                        continue
+                    if part not in kept_entries:
+                        kept_entries.append(part)
+                if kept_entries:
+                    env_tokens.append(f'WINEDLLOVERRIDES={";".join(kept_entries)}')
+            else:
+                env_tokens.append(tok)
+        else:
+            seen_wrappers_ended = True
+            # Remove DeckyThunder's linux_wrapper.sh while preserving user wrappers (lsfg, fgmod, etc.)
+            if os.path.basename(tok) == "linux_wrapper.sh":
+                continue
+            wrapper_tokens.append(tok)
+
+    user_after: List[str] = []
+    mod_flags_set = set(KNOWN_VALUE_MOD_FLAGS)
+    i = 0
+    while i < len(after_raw):
+        tok = after_raw[i]
+        low = tok.lower()
+        if low in mod_flags_set:
+            i += 2  # skip flag + its argument value
+            continue
+        if any(low.startswith(f + "=") for f in mod_flags_set):
+            i += 1
+            continue
+        user_after.append(tok)
+        i += 1
+
+    return env_tokens, wrapper_tokens, user_after
+
+
+def get_loader_proxy_stems(loader: str) -> Tuple[str, ...]:
+    """Return proxy DLL stems (without .dll) associated with a packageLoader."""
+    dlls = PROXY_CANDIDATES_BY_LOADER.get((loader or "bepinex").lower(), ("winhttp.dll", "version.dll"))
+    return tuple(os.path.splitext(d)[0].lower() for d in dlls)
+
+
+def strip_mod_launch_options(
+    existing_launch_options: str,
+    proxy_stems: Optional[Iterable[str]] = None,
+) -> str:
+    """Remove only DeckyThunder's loader arguments/DLL overrides while keeping all other user args."""
+    env_tokens, wrapper_tokens, user_after = _strip_mod_tokens(
+        existing_launch_options, proxy_stems=proxy_stems
+    )
+    return _assemble_launch_options(env_tokens, wrapper_tokens, user_after)
+
+
+def _assemble_launch_options(
+    env_tokens: List[str],
+    wrapper_tokens: List[str],
+    after_tokens: List[str],
+) -> str:
+    before = [_quote_steam_token(t) for t in (env_tokens + wrapper_tokens)]
+    after = [_quote_steam_token(t) for t in after_tokens]
+    if before:
+        return " ".join(before + ["%command%"] + after)
+    return " ".join(after)
+
+
+def merge_launch_options(
+    existing_launch_options: str,
+    mod_launch_options: str,
+    proxy_stems: Optional[Iterable[str]] = None,
+) -> str:
+    """Merge mod_launch_options onto existing_launch_options without clobbering or duplicating user args."""
+    # Parse mod_launch_options cleanly into env/wrapper/after parts
+    mod_tokens = _tokenize_launch_options(mod_launch_options)
+    mod_before, mod_after = _split_around_command(mod_tokens)
+    mod_envs: List[str] = []
+    mod_wrappers: List[str] = []
+    mod_overrides: List[str] = []
+    for tok in mod_before:
+        if _ENV_ASSIGN_RE.match(tok):
+            eq = tok.index("=")
+            k, v = tok[:eq], tok[eq + 1:]
+            if k == "WINEDLLOVERRIDES":
+                for entry in v.split(";"):
+                    part = entry.strip()
+                    if part and part not in mod_overrides:
+                        mod_overrides.append(part)
+            else:
+                mod_envs.append(tok)
+        else:
+            mod_wrappers.append(tok)
+
+    stems = list(proxy_stems) if proxy_stems is not None else []
+    for entry in mod_overrides:
+        stem = entry.split("=", 1)[0].strip().lower()
+        if stem.endswith(".dll"):
+            stem = stem[:-4]
+        if stem and stem not in stems:
+            stems.append(stem)
+
+    # Strip only previous DeckyThunder tokens from existing so profile switching never leaves duplicates
+    user_envs, user_wrappers, user_after = _strip_mod_tokens(
+        existing_launch_options, proxy_stems=stems or KNOWN_PROXY_STEMS
+    )
+
+    # Merge WINEDLLOVERRIDES without duplicate DLL entries
+    merged_envs: List[str] = []
+    winedll_idx: Optional[int] = None
+    existing_overrides: List[str] = []
+    for tok in user_envs:
+        if tok.startswith("WINEDLLOVERRIDES="):
+            winedll_idx = len(merged_envs)
+            for part in tok[len("WINEDLLOVERRIDES="):].split(";"):
+                p = part.strip()
+                if p and p not in existing_overrides:
+                    existing_overrides.append(p)
+            merged_envs.append(tok)
+        else:
+            if tok not in merged_envs:
+                merged_envs.append(tok)
+
+    if mod_overrides:
+        combined_overrides = list(existing_overrides)
+        existing_dll_names = {p.split("=", 1)[0].strip().lower() for p in combined_overrides}
+        for entry in mod_overrides:
+            dll_n = entry.split("=", 1)[0].strip().lower()
+            if dll_n not in existing_dll_names:
+                combined_overrides.append(entry)
+                existing_dll_names.add(dll_n)
+        merged_val = f'WINEDLLOVERRIDES={";".join(combined_overrides)}'
+        if winedll_idx is not None:
+            merged_envs[winedll_idx] = merged_val
+        else:
+            merged_envs.insert(0, merged_val)
+
+    for tok in mod_envs:
+        if tok not in merged_envs:
+            merged_envs.append(tok)
+
+    merged_wrappers = list(user_wrappers)
+    for w in mod_wrappers:
+        if w not in merged_wrappers:
+            merged_wrappers.append(w)
+
+    merged_after = list(user_after) + list(mod_after)
+    return _assemble_launch_options(merged_envs, merged_wrappers, merged_after)

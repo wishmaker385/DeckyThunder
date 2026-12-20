@@ -404,13 +404,10 @@ function isModdedLaunchString(opts) {
 }
 
 async function applyModdedArgsToSteam(community, profileName, appid) {
-  const prep = await applySteamLaunch(community, profileName);
+  const currentOpts = getCurrentSteamLaunchOptions(appid) || null;
+  const prep = await applySteamLaunch(community, profileName, currentOpts);
   if (!prep || !prep.ok) {
     throw new Error(prep?.error || "Failed to apply launch options");
-  }
-  const currentOpts = getCurrentSteamLaunchOptions(appid);
-  if (currentOpts && !isModdedLaunchString(currentOpts)) {
-    await saveVanillaBackup(String(appid), currentOpts);
   }
   setSteamLaunchOptions(appid, prep.launchOptions);
   return prep;
@@ -616,7 +613,7 @@ function SidebarContent() {
             {
               layout: "below",
               disabled: !!busy,
-              description: "Write profile launch args into Steam Properties",
+              description: "Merge mod args into Steam Launch Options (keeps lsfg/custom args)",
               onClick: () =>
                 withBusy("apply", async () => {
                   const prep = await applyModdedArgsToSteam(community, activeProfile, appid);
@@ -638,17 +635,17 @@ function SidebarContent() {
             {
               layout: "below",
               disabled: !!busy || !isModdedActive,
-              description: "Revert Steam Launch Options back to vanilla",
+              description: "Remove only DeckyThunder's mod args (keeps lsfg/custom args)",
               onClick: () =>
                 withBusy("vanilla", async () => {
-                  const r = await restoreSteamLaunch(String(appid));
+                  const r = await restoreSteamLaunch(String(appid), currentSteamOpts, community);
                   if (!r.ok) throw new Error(r.error);
-                  setSteamLaunchOptions(appid, r?.restored || "");
+                  setSteamLaunchOptions(appid, r?.restored ?? "");
                   await loadAll(community);
-                  toast("Restored Vanilla Launch", activeGame?.displayName || community);
+                  toast("Mod Args Removed", activeGame?.displayName || community);
                 }),
             },
-            "Restore Vanilla Args"
+            "Remove Modded Args"
           )
         ),
         h(
@@ -661,7 +658,7 @@ function SidebarContent() {
               disabled: !!busy,
               onClick: () =>
                 withBusy("copy", async () => {
-                  const prep = await prepareLaunch(community, activeProfile);
+                  const prep = await prepareLaunch(community, activeProfile, currentSteamOpts);
                   if (!prep.ok) throw new Error(prep.error);
                   const ok = await copyText(prep.launchOptions);
                   if (ok) toast("Launch Options Copied");

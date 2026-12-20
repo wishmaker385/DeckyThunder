@@ -42,7 +42,7 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 ### Quick Access Menu (QAM) & Steam Launch Integration
 - Switch the active game and profile (or quickly create a **New Profile**) right from the Decky sidebar.
 - **Multi-Loader Launch Injection & Proxy Sync:** Auto-detects `packageLoader` and ships the exact proxy DLL (`winhttp.dll`, `version.dll`, `dwmapi.dll`, `winmm.dll`, `d3d12.dll`) plus loader runtime files (`doorstop_config.ini`, `.doorstop_version`, `UE4SS.dll`, `UE4SS-settings.ini`, `dobby.dll`) into the game directory, generating matching `WINEDLLOVERRIDES` and CLI flags (including Doorstop v3 vs v4 auto-detection).
-- **Apply Modded Args / Restore Vanilla Args:** Backs up existing launch options and persists updates directly into Steam's `userdata/*/config/localconfig.vdf` as well as Steam's live in-memory `AppDetails` store.
+- **Smart Launch Args Merge & Removal (`Apply Modded Args` / `Remove Modded Args`):** Merges `WINEDLLOVERRIDES` entries and loader CLI flags onto any existing launch options (preserving Lossless Scaling `~/lsfg`, Decky Framegen/DLSS wrappers, env vars, and custom flags without duplication) and updates Steam's live `AppDetails` store plus `userdata/*/config/localconfig.vdf`. Removing modded args strips only DeckyThunder's loader entries while keeping all other user args intact.
 - **Launch Modded:** Syncs shims, applies launch options, closes side menus, and launches the game directly inside Game Mode.
 
 ---

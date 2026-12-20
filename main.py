@@ -23,7 +23,12 @@ else:
 
 from py_modules.ecosystem import EcosystemRegistry
 from py_modules.installer import ModInstaller
-from py_modules.launcher import build_launch_info
+from py_modules.launcher import (
+    build_launch_info,
+    get_loader_proxy_stems,
+    merge_launch_options,
+    strip_mod_launch_options,
+)
 from py_modules.r2_store import R2Store, detect_r2modman_candidates, resolve_default_data_dir
 from py_modules.steam_library import read_steam_launch_options, scan_installed_steam_games, write_steam_launch_options
 from py_modules.thunderstore import ThunderstoreClient
@@ -436,23 +441,13 @@ class Plugin:
             decky.logger.exception("export_profile_code failed")
             return {"ok": False, "error": str(e)}
 
-    async def prepare_launch(self, community: str, profile_name: str) -> Dict[str, Any]:
-        """Ensure loader shims are synced to the game folder and return exact Steam launch options."""
-        def _work() -> Dict[str, Any]:
-            game_rec, steam_game = self._resolve_game_and_steam(community)
-            self._set_selected_profile(community, profile_name)
-            info = build_launch_info(
-                game_rec, steam_game, self.r2_store, profile_name, sync_shims=True, ecosystem=self.ecosystem
-            )
-            return {"ok": True, **info}
-
-        try:
-            return await asyncio.to_thread(_work)
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
-    async def apply_steam_launch(self, community: str, profile_name: str) -> Dict[str, Any]:
-        """Sync shims, back up vanilla LaunchOptions, and write modded LaunchOptions to localconfig.vdf."""
+    async def prepare_launch(
+        self,
+        community: str,
+        profile_name: str,
+        existing_launch_options: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Ensure loader shims are synced and return LaunchOptions merged onto any existing user args."""
         def _work() -> Dict[str, Any]:
             game_rec, steam_game = self._resolve_game_and_steam(community)
             self._set_selected_profile(community, profile_name)
@@ -460,23 +455,60 @@ class Plugin:
                 game_rec, steam_game, self.r2_store, profile_name, sync_shims=True, ecosystem=self.ecosystem
             )
             appid = steam_game["appid"] if steam_game else (game_rec["steamAppIds"][0] if game_rec.get("steamAppIds") else "")
+            current_existing = (
+                existing_launch_options
+                if existing_launch_options is not None
+                else (read_steam_launch_options(appid) if appid else "")
+            )
+            stems = list(get_loader_proxy_stems(info["packageLoader"]))
+            if info.get("proxyStem") and info["proxyStem"] not in stems:
+                stems.append(info["proxyStem"])
+            merged = merge_launch_options(current_existing, info["launchOptions"], proxy_stems=stems)
+            info["rawModLaunchOptions"] = info["launchOptions"]
+            info["launchOptions"] = merged
+            return {"ok": True, **info}
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def apply_steam_launch(
+        self,
+        community: str,
+        profile_name: str,
+        existing_launch_options: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Sync shims, merge modded LaunchOptions with existing user args (e.g. lsfg), and persist to localconfig.vdf."""
+        def _work() -> Dict[str, Any]:
+            game_rec, steam_game = self._resolve_game_and_steam(community)
+            self._set_selected_profile(community, profile_name)
+            info = build_launch_info(
+                game_rec, steam_game, self.r2_store, profile_name, sync_shims=True, ecosystem=self.ecosystem
+            )
+            appid = steam_game["appid"] if steam_game else (game_rec["steamAppIds"][0] if game_rec.get("steamAppIds") else "")
+            stems = list(get_loader_proxy_stems(info["packageLoader"]))
+            if info.get("proxyStem") and info["proxyStem"] not in stems:
+                stems.append(info["proxyStem"])
+
+            current_existing = (
+                existing_launch_options
+                if existing_launch_options is not None
+                else (read_steam_launch_options(appid) if appid else "")
+            )
+            merged = merge_launch_options(current_existing, info["launchOptions"], proxy_stems=stems)
+            info["rawModLaunchOptions"] = info["launchOptions"]
+            info["launchOptions"] = merged
+
             vdf_updated = 0
             if appid:
-                existing = read_steam_launch_options(appid)
-                modded_tokens = (
-                    "--r2profile",
-                    "--doorstop-",
-                    "--melonloader.basedir",
-                    "--rom_modding_root_folder",
-                    "--pak-dir",
-                    "--mod-dir",
-                )
-                if not any(tok in existing for tok in modded_tokens):
-                    backups = self.settings.setdefault("vanilla_launch_backups", {})
-                    if str(appid) not in backups:
-                        backups[str(appid)] = existing
-                        self._save_settings()
-                vdf_updated = write_steam_launch_options(appid, info["launchOptions"])
+                backups = self.settings.setdefault("vanilla_launch_backups", {})
+                if str(appid) not in backups:
+                    backups[str(appid)] = strip_mod_launch_options(current_existing, proxy_stems=stems)
+                managed = self.settings.setdefault("managed_proxy_stems", {})
+                managed[str(appid)] = info.get("proxyStem") or (stems[0] if stems else "")
+                self._save_settings()
+                vdf_updated = write_steam_launch_options(appid, merged)
             return {"ok": True, "appid": appid, "vdfUpdated": vdf_updated, **info}
 
         try:
@@ -485,14 +517,39 @@ class Plugin:
             decky.logger.exception("apply_steam_launch failed")
             return {"ok": False, "error": str(e)}
 
-    async def restore_steam_launch(self, appid: str) -> Dict[str, Any]:
-        """Restore saved vanilla LaunchOptions to localconfig.vdf."""
+    async def restore_steam_launch(
+        self,
+        appid: str,
+        existing_launch_options: Optional[str] = None,
+        community: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Strip only DeckyThunder-added mod args from LaunchOptions while preserving user args (lsfg/framegen/etc.)."""
         def _work() -> Dict[str, Any]:
+            aid = str(appid)
+            current_existing = (
+                existing_launch_options
+                if existing_launch_options is not None
+                else read_steam_launch_options(aid)
+            )
+            managed = self.settings.setdefault("managed_proxy_stems", {})
+            recorded_stem = managed.pop(aid, "")
+            rec = self.ecosystem.get_by_appid(aid) or (
+                self.ecosystem.get_by_label(community) if community else None
+            )
+            stems: List[str] = []
+            if recorded_stem:
+                stems.append(recorded_stem)
+            if rec:
+                for s in get_loader_proxy_stems(rec.get("packageLoader") or "bepinex"):
+                    if s not in stems:
+                        stems.append(s)
+
+            restored = strip_mod_launch_options(current_existing, proxy_stems=stems or None)
             backups = self.settings.setdefault("vanilla_launch_backups", {})
-            val = backups.pop(str(appid), "")
+            backups.pop(aid, None)
             self._save_settings()
-            vdf_updated = write_steam_launch_options(str(appid), val)
-            return {"ok": True, "restored": val, "vdfUpdated": vdf_updated}
+            vdf_updated = write_steam_launch_options(aid, restored)
+            return {"ok": True, "restored": restored, "vdfUpdated": vdf_updated}
 
         try:
             return await asyncio.to_thread(_work)

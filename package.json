@@ -1,0 +1,10 @@
+{
+  "name": "decky-thunderstore",
+  "version": "0.1.0",
+  "description": "r2modman-compatible Thunderstore mod manager plugin for Decky Loader",
+  "type": "module",
+  "main": "dist/index.js",
+  "dependencies": {
+    "@decky/api": "^1.1.3"
+  }
+}

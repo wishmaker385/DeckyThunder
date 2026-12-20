@@ -1,0 +1,11 @@
+{
+  "name": "DeckyThunder",
+  "author": "local",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["thunderstore", "r2modman", "mods", "bepinex", "root"],
+    "description": "Manage Thunderstore mods, r2modman profiles, share codes, and modded Steam launches directly from Game Mode.",
+    "image": ""
+  }
+}

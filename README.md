@@ -13,7 +13,13 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 ### 100% `r2modman` Compatible
 - **Shared Storage:** Auto-detects `~/.config/r2modmanPlus-local` (AppImage / native) and `~/.var/app/io.github.ebkr.r2modmanPlus/config/r2modmanPlus-local` (Flatpak), or lets you browse to a custom location (such as an SD card).
 - **Schema Parity:** Reads and writes standard `mods.yml` (`ManifestV2`) and `cache/<Package>/<Version>/` directories with proper desktop-user ownership (`chown` to `DECKY_USER`).
-- **Bidirectional Toggling:** Enabling/disabling mods toggles `mods.yml` `enabled` state and renames `.dll`/`.mm.dll` files with `.old` just like `r2modman`.
+- **Bidirectional Toggling:** Enabling/disabling mods toggles `mods.yml` `enabled` state and uses each loader's native disable mechanism (`.old` renaming for BepInEx / MelonLoader / Shimloader / ReturnOfModding, `.lovelyignore` marker files for Lovely).
+- **Multi-Loader Support:** Full pack installation, mod routing, proxy DLL syncing, toggling, config preservation, and Steam launch injection for:
+  - **BepInEx / BepInEx IL2CPP** (`winhttp.dll` / `version.dll`, Doorstop v3 & v4)
+  - **MelonLoader / Recursive MelonLoader** (`winhttp.dll` / `version.dll` / `dobby.dll`, `--melonloader.basedir`)
+  - **Shimloader / UE4SS** (`dwmapi.dll` + `UE4SS.dll` + `UE4SS-settings.ini`, `--mod-dir` / `--pak-dir` / `--cfg-dir` / `--overlay-dir`)
+  - **Lovely** (*Balatro*, `winmm.dll` / `version.dll`, `--mod-dir`, `.lovelyignore` toggling)
+  - **ReturnOfModding** (*Hades II*, *Risk of Rain Returns*, `d3d12.dll` / `version.dll`, `--rom_modding_root_folder`)
 
 ### Automatic Steam Game Discovery
 - Parses Steam `libraryfolders.vdf` and `appmanifest_*.acf` against Thunderstore's ecosystem schema (`schema/dev/latest/`) so your installed moddable Steam games appear automatically.
@@ -22,20 +28,20 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 - **Installed Tab:**
   - Filter by name/author or status (`All`, `Updates Available`, `Enabled Only`, `Disabled Only`).
   - One-click **Update All** button and per-mod **Update** buttons (preserving enabled/disabled state).
-  - Toggle mods on/off or uninstall them while preserving `BepInEx/config/` files.
+  - Toggle mods on/off or uninstall them while preserving user config files and ReturnOfModding cache folders.
 - **Browse Thunderstore Tab:**
   - Search packages (with Enter or automatic debounced search), sort (`Most Downloaded`, `Highest Rated`, `Recently Updated`, `Name`), filter by game-specific **Categories** and package state (`All`, `Installed`, `Updates Available`, `Pinned`), and toggle NSFW visibility.
   - Recursive dependency resolution that installs latest active versions of dependencies and never downgrades already-installed higher versions.
   - **List View** and controller-navigable **Grid View** with **Show/Hide Mod Thumbnails** toggle (persisted across sessions).
 - **Profiles & Codes Tab:**
   - Create, switch, and delete profiles.
-  - **Import** and **Export** `r2modman` share codes (`.r2z` / `export.r2x` + `BepInEx/config` via Thunderstore's `#r2modman` legacy profile API).
+  - **Import** and **Export** `r2modman` share codes (`.r2z` / `export.r2x` + profile config files via Thunderstore's `#r2modman` legacy profile API).
 - **Settings Tab:**
   - Switch between Native/Flatpak/Custom `r2modmanPlus-local` folders, set default List/Grid & Thumbnail preferences, and force-refresh Thunderstore caches.
 
 ### Quick Access Menu (QAM) & Steam Launch Integration
 - Switch the active game and profile right from the Decky sidebar.
-- **Doorstop v3 & v4 Auto-Detection:** Inspects `.doorstop_version` in `BepInExPack` to generate the right flags (`--doorstop-enabled true --doorstop-target-assembly ...` for v4, `--doorstop-enable true --doorstop-target ...` for v3) and automatically syncs `winhttp.dll`, `doorstop_config.ini`, and `.doorstop_version` into the game directory.
+- **Multi-Loader Launch Injection & Proxy Sync:** Auto-detects `packageLoader` and ships the exact proxy DLL (`winhttp.dll`, `version.dll`, `dwmapi.dll`, `winmm.dll`, `d3d12.dll`) plus loader runtime files (`doorstop_config.ini`, `.doorstop_version`, `UE4SS.dll`, `UE4SS-settings.ini`, `dobby.dll`) into the game directory, generating matching `WINEDLLOVERRIDES` and CLI flags (including Doorstop v3 vs v4 auto-detection).
 - **Apply Modded Args / Restore Vanilla Args:** Backs up existing launch options and persists updates directly into Steam's `userdata/*/config/localconfig.vdf` as well as Steam's live in-memory `AppDetails` store.
 - **Launch Modded:** Syncs shims, applies launch options, closes side menus, and launches the game directly inside Game Mode.
 
@@ -86,8 +92,8 @@ decky-thunderstore/
 │   ├── ecosystem.py            # Thunderstore schema/dev/latest cache & AppID mapping
 │   ├── r2_store.py             # r2modmanPlus-local discovery, profiles & mods.yml CRUD
 │   ├── thunderstore.py         # Package index cache, filters, dependency resolver & share codes
-│   ├── installer.py            # Package downloader, BepInEx/mod deployer, Update All & .r2z import/export
-│   └── launcher.py             # Doorstop v3/v4 shim sync & Steam launch option builder
+│   ├── installer.py            # Package downloader, multi-loader deployer, Update All & .r2z import/export
+│   └── launcher.py             # Multi-loader proxy shim sync & Steam launch option builder
 ├── docs/
 │   └── TECHNICAL_OUTLINE.md    # Detailed architecture & compatibility spec
 └── README.md
@@ -99,7 +105,8 @@ decky-thunderstore/
 
 - **Game launches unmodded / vanilla after switching profiles:** Make sure you clicked **Apply Modded Args to Steam** or **Launch Modded** in the QAM after switching profiles so `localconfig.vdf` and Doorstop shims update to the new profile.
 - **Sharing with `r2modman`:** If you run `r2modman` via Flatpak instead of the AppImage/native install, open **DeckyThunder -> Open Full Mod Manager -> Settings** and select the Flatpak `r2modmanPlus-local` path (or auto-detect on startup if only Flatpak exists).
-- **Non-BepInEx games:** Games listed in Thunderstore using other loaders (e.g., *Balatro* / Lovely, *Hades II* / ReturnOfModding, *Gang Beasts* / MelonLoader) appear for browsing and profile management, though automatic Doorstop launch injection targets BepInEx/Unity games in v1.
+- **Other loaders / Proton requirement:** Phase 1 supports **BepInEx / IL2CPP**, **MelonLoader / Recursive MelonLoader**, **Shimloader (UE4SS)**, **Lovely**, and **ReturnOfModding**. Note that Windows proxy DLL loaders running via Proton require the Windows Steam depot (Proton enabled in Steam Compatibility) rather than a Linux native build when a game offers both.
+- **Games using unsupported specialty loaders:** Any remaining niche loaders (e.g., Northstar, GDWeave) display an informative warning banner for launch injection while still supporting browsing and profile tracking.
 
 ---
 

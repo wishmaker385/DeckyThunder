@@ -389,13 +389,26 @@ function confirmAction(title, text, okText, onOK) {
   );
 }
 
+function isModdedLaunchString(opts) {
+  if (!opts || typeof opts !== "string") return false;
+  return (
+    opts.includes("--r2profile") ||
+    opts.includes("--doorstop-") ||
+    opts.includes("--melonloader.basedir") ||
+    opts.includes("--rom_modding_root_folder") ||
+    opts.includes("--pak-dir") ||
+    opts.includes("--mod-dir") ||
+    opts.includes("linux_wrapper.sh")
+  );
+}
+
 async function applyModdedArgsToSteam(community, profileName, appid) {
   const prep = await applySteamLaunch(community, profileName);
   if (!prep || !prep.ok) {
     throw new Error(prep?.error || "Failed to apply launch options");
   }
   const currentOpts = getCurrentSteamLaunchOptions(appid);
-  if (currentOpts && !currentOpts.includes("--r2profile") && !currentOpts.includes("--doorstop-")) {
+  if (currentOpts && !isModdedLaunchString(currentOpts)) {
     await saveVanillaBackup(String(appid), currentOpts);
   }
   setSteamLaunchOptions(appid, prep.launchOptions);
@@ -467,8 +480,7 @@ function SidebarContent() {
 
   const currentSteamOpts =
     (appid ? getCurrentSteamLaunchOptions(appid) : "") || gameState?.currentLaunchOptions || "";
-  const isModdedActive =
-    currentSteamOpts.includes("--r2profile") || currentSteamOpts.includes("linux_wrapper.sh");
+  const isModdedActive = isModdedLaunchString(currentSteamOpts);
 
   return h(
     React.Fragment,
@@ -624,7 +636,7 @@ function SidebarContent() {
                   if (ok) toast("Launch Options Copied");
                   showCodeModal({
                     title: `Launch Options (${activeProfile})`,
-                    subtitle: `Mode: ${prep.mode} | Preloader present: ${prep.preloaderExists ? "Yes" : "No"}`,
+                    subtitle: `Mode: ${prep.mode} | Loader ready: ${(prep.loaderReady ?? prep.preloaderExists) ? "Yes" : "No"}`,
                     value: prep.launchOptions,
                     warnings: prep.warnings || [],
                   });
@@ -824,7 +836,7 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
           onClick: () =>
             confirmAction(
               "Uninstall Mod",
-              `Remove ${m.displayName} (${m.name}) from profile "${profile}"? Config files in BepInEx/config will be preserved.`,
+              `Remove ${m.displayName} (${m.name}) from profile "${profile}"? User config files will be preserved.`,
               "Uninstall",
               () =>
                 runTask(`rm-${m.name}`, async () => {
@@ -1476,7 +1488,7 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
         DFL.Field,
         {
           label: "Import r2modman Share Code",
-          description: "Downloads mods & BepInEx configs from a Thunderstore profile UUID code.",
+          description: "Downloads mods & config files from a Thunderstore profile UUID code.",
           childrenContainerWidth: "fixed",
         },
         h(
@@ -1511,7 +1523,7 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
         DFL.Field,
         {
           label: `Export Active Profile ("${activeProfile}")`,
-          description: "Uploads mods.yml + BepInEx/config as an r2modman share code.",
+          description: "Uploads mods.yml + config files as an r2modman share code.",
           childrenContainerWidth: "fixed",
         },
         h(

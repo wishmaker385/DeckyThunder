@@ -26,16 +26,25 @@ from .utils import (
 )
 
 META_IGNORE_FILES = {"manifest.json", "readme.md", "icon.png", "changelog.md", "license", "license.txt"}
-CONFIG_EXTENSIONS = (".cfg", ".txt", ".json", ".yml", ".yaml", ".ini")
-TOGGLE_BINARY_EXTS = (".dll", ".mm.dll")
+CONFIG_EXTENSIONS = (".cfg", ".txt", ".json", ".yml", ".yaml", ".ini", ".toml")
+TOGGLE_EXTS_BY_LOADER = {
+    "bepinex": (".dll", ".mm.dll"),
+    "bepinex-il2cpp": (".dll", ".mm.dll"),
+    "melonloader": (".dll", ".mm.dll"),
+    "recursive-melonloader": (".dll", ".mm.dll"),
+    "shimloader": (".dll", ".pak", ".lua"),
+    "return-of-modding": (".dll", ".lua"),
+}
+PROXY_DLL_NAMES = ("winhttp.dll", "version.dll", "dwmapi.dll", "winmm.dll", "d3d12.dll", "dobby.dll")
 
 
 class ModInstaller:
     """Installs, toggles, removes, imports, and exports mods inside r2modman profiles."""
 
-    def __init__(self, r2_store: R2Store, ts_client: ThunderstoreClient) -> None:
+    def __init__(self, r2_store: R2Store, ts_client: ThunderstoreClient, ecosystem: Optional[Any] = None) -> None:
         self.r2_store = r2_store
         self.ts_client = ts_client
+        self.ecosystem = ecosystem
 
     @staticmethod
     def _state_file(profile_dir: str, full_name: str) -> str:
@@ -94,6 +103,166 @@ class ModInstaller:
                 recorded.append(os.path.relpath(dst_f, profile_dir))
         return recorded
 
+    def _get_loader(self, game_record: dict) -> str:
+        return (game_record.get("packageLoader") or "bepinex").lower()
+
+    def _detect_modloader_pack(
+        self, full_name: str, cache_dir: str, loader: str
+    ) -> Optional[Dict[str, str]]:
+        """Identify whether full_name/cache_dir is a modloader pack and resolve its loader + rootFolder."""
+        if self.ecosystem is not None:
+            mapping = self.ecosystem.get_modloader_mapping(full_name, loader)
+            if mapping:
+                return {
+                    "loader": str(mapping.get("loader") or loader).lower(),
+                    "rootFolder": str(mapping.get("rootFolder") or ""),
+                }
+
+        fn_low = (full_name or "").lower()
+        if "bepinexpack" in fn_low or os.path.isdir(os.path.join(cache_dir, "BepInExPack", "BepInEx")):
+            return {"loader": loader if "bepinex" in loader else "bepinex", "rootFolder": "BepInExPack"}
+        if fn_low in ("lavagang-melonloader", "thunderstore-melonloader_signalis") or (
+            os.path.isdir(os.path.join(cache_dir, "MelonLoader"))
+            and any(os.path.isfile(os.path.join(cache_dir, d)) for d in ("winhttp.dll", "version.dll"))
+        ):
+            return {"loader": "melonloader", "rootFolder": ""}
+        if fn_low in ("thunderstore-unreal_shimloader", "0xfff7-votv_shimloader") or (
+            os.path.isdir(os.path.join(cache_dir, "UE4SS"))
+            and os.path.isfile(os.path.join(cache_dir, "dwmapi.dll"))
+        ):
+            return {"loader": "shimloader", "rootFolder": ""}
+        if fn_low == "thunderstore-lovely" or (
+            os.path.isdir(os.path.join(cache_dir, "lovely"))
+            and any(os.path.isfile(os.path.join(cache_dir, d)) for d in ("winmm.dll", "version.dll"))
+        ):
+            return {"loader": "lovely", "rootFolder": ""}
+        if fn_low in ("returnofmodding-returnofmodding", "hell2modding-hell2modding") or os.path.isdir(
+            os.path.join(cache_dir, "ReturnOfModdingPack")
+        ):
+            return {"loader": "return-of-modding", "rootFolder": "ReturnOfModdingPack"}
+        return None
+
+    def _deploy_modloader_pack(
+        self,
+        cache_dir: str,
+        profile_dir: str,
+        pack_meta: Dict[str, str],
+        loader: str,
+    ) -> List[str]:
+        """Extract a modloader base package into profile_dir per r2modman installer rules."""
+        _, uid, gid, _ = get_target_user_info()
+        recorded: List[str] = []
+        root_folder = pack_meta.get("rootFolder") or ""
+        src_root = os.path.join(cache_dir, root_folder) if root_folder else cache_dir
+        if not os.path.isdir(src_root):
+            src_root = cache_dir
+
+        if loader in ("bepinex", "bepinex-il2cpp"):
+            bep_src = os.path.join(src_root, "BepInEx")
+            if os.path.isdir(bep_src):
+                recorded.extend(
+                    self._copy_tree_collect(bep_src, safe_join(profile_dir, "BepInEx"), profile_dir, skip_if_exists=False)
+                )
+            for extra in ("dotnet", "unhollowed"):
+                ex_src = os.path.join(src_root, extra)
+                if os.path.isdir(ex_src):
+                    recorded.extend(
+                        self._copy_tree_collect(ex_src, safe_join(profile_dir, extra), profile_dir, skip_if_exists=False)
+                    )
+            return recorded
+
+        if loader in ("melonloader", "recursive-melonloader"):
+            for entry in os.listdir(src_root):
+                low = entry.lower()
+                if low in META_IGNORE_FILES:
+                    continue
+                src = os.path.join(src_root, entry)
+                if os.path.isdir(src):
+                    recorded.extend(
+                        self._copy_tree_collect(src, safe_join(profile_dir, entry), profile_dir, skip_if_exists=False)
+                    )
+                else:
+                    dst = safe_join(profile_dir, entry)
+                    shutil.copy2(src, dst)
+                    chown_path(dst, uid, gid)
+                    recorded.append(os.path.relpath(dst, profile_dir))
+            for dname in ("Mods", "Plugins", "UserData", "UserLibs"):
+                ensure_dir(safe_join(profile_dir, dname), uid, gid)
+            return recorded
+
+        if loader == "shimloader":
+            ue4ss_src = os.path.join(src_root, "UE4SS")
+            if os.path.isdir(ue4ss_src):
+                recorded.extend(
+                    self._copy_tree_collect(ue4ss_src, safe_join(profile_dir, "UE4SS"), profile_dir, skip_if_exists=False)
+                )
+                ue4ss_mods = os.path.join(ue4ss_src, "Mods")
+                if os.path.isdir(ue4ss_mods):
+                    recorded.extend(
+                        self._copy_tree_collect(
+                            ue4ss_mods, safe_join(profile_dir, "shimloader", "mod"), profile_dir, skip_if_exists=False
+                        )
+                    )
+            for entry in os.listdir(src_root):
+                low = entry.lower()
+                if low in META_IGNORE_FILES or entry == "UE4SS":
+                    continue
+                src = os.path.join(src_root, entry)
+                if os.path.isdir(src):
+                    recorded.extend(
+                        self._copy_tree_collect(src, safe_join(profile_dir, entry), profile_dir, skip_if_exists=False)
+                    )
+                else:
+                    dst = safe_join(profile_dir, entry)
+                    shutil.copy2(src, dst)
+                    chown_path(dst, uid, gid)
+                    recorded.append(os.path.relpath(dst, profile_dir))
+            for sub in ("mod", "pak", "cfg", "overlay"):
+                ensure_dir(safe_join(profile_dir, "shimloader", sub), uid, gid)
+            return recorded
+
+        if loader == "lovely":
+            lovely_src = os.path.join(src_root, "lovely")
+            if os.path.isdir(lovely_src):
+                recorded.extend(
+                    self._copy_tree_collect(
+                        lovely_src, safe_join(profile_dir, "mods", "lovely"), profile_dir, skip_if_exists=False
+                    )
+                )
+            for entry in os.listdir(src_root):
+                low = entry.lower()
+                if low in META_IGNORE_FILES or low == "lovely":
+                    continue
+                src = os.path.join(src_root, entry)
+                if not os.path.isdir(src):
+                    dst = safe_join(profile_dir, entry)
+                    shutil.copy2(src, dst)
+                    chown_path(dst, uid, gid)
+                    recorded.append(os.path.relpath(dst, profile_dir))
+            ensure_dir(safe_join(profile_dir, "mods"), uid, gid)
+            return recorded
+
+        if loader == "return-of-modding":
+            for entry in os.listdir(src_root):
+                low = entry.lower()
+                if low in META_IGNORE_FILES:
+                    continue
+                src = os.path.join(src_root, entry)
+                if os.path.isdir(src):
+                    recorded.extend(
+                        self._copy_tree_collect(src, safe_join(profile_dir, entry), profile_dir, skip_if_exists=False)
+                    )
+                else:
+                    dst = safe_join(profile_dir, entry)
+                    shutil.copy2(src, dst)
+                    chown_path(dst, uid, gid)
+                    recorded.append(os.path.relpath(dst, profile_dir))
+            for sub in ("plugins", "plugins_data", "config"):
+                ensure_dir(safe_join(profile_dir, "ReturnOfModding", sub), uid, gid)
+            return recorded
+
+        return recorded
+
     def _deploy_from_cache(
         self,
         cache_dir: str,
@@ -102,33 +271,44 @@ class ModInstaller:
         game_record: dict,
         enabled: bool = True,
     ) -> List[str]:
-        """Deploy an extracted cache directory into profile_dir using r2modman-compatible rules."""
+        """Deploy an extracted cache directory into profile_dir using loader-specific r2modman rules."""
         _, uid, gid, _ = get_target_user_info()
         recorded: List[str] = []
         ensure_dir(profile_dir, uid, gid)
+        loader = self._get_loader(game_record)
 
-        # Case 1: BepInExPack (has nested BepInExPack/ or BepInEx/ directory)
-        bep_pack_root = os.path.join(cache_dir, "BepInExPack")
-        if os.path.isdir(os.path.join(bep_pack_root, "BepInEx")):
-            src_bep = os.path.join(bep_pack_root, "BepInEx")
-            dst_bep = safe_join(profile_dir, "BepInEx")
-            recorded.extend(self._copy_tree_collect(src_bep, dst_bep, profile_dir, skip_if_exists=False))
+        pack_meta = self._detect_modloader_pack(full_name, cache_dir, loader)
+        if pack_meta:
+            recorded = self._deploy_modloader_pack(cache_dir, profile_dir, pack_meta, loader)
             self._record_installed_files(profile_dir, full_name, recorded)
             return recorded
 
-        # Build set of known relative routes from ecosystem installRules (default BepInEx/plugins)
-        rules = game_record.get("installRules") or []
-        known_routes = [r.get("route", "").replace("\\", "/").strip("/") for r in rules if r.get("route")]
-        if not known_routes:
-            known_routes = ["BepInEx/plugins", "BepInEx/core", "BepInEx/patchers", "BepInEx/monomod", "BepInEx/config"]
+        if loader in ("melonloader", "recursive-melonloader"):
+            recorded = self._deploy_melonloader_mod(cache_dir, profile_dir, full_name)
+        elif loader == "shimloader":
+            recorded = self._deploy_shimloader_mod(cache_dir, profile_dir, full_name)
+        elif loader == "lovely":
+            recorded = self._deploy_lovely_mod(cache_dir, profile_dir, full_name)
+        elif loader == "return-of-modding":
+            recorded = self._deploy_rom_mod(cache_dir, profile_dir, full_name)
+        else:
+            recorded = self._deploy_bepinex_mod(cache_dir, profile_dir, full_name, game_record)
 
-        # Map top-level shorthand folder names (e.g., "plugins" -> "BepInEx/plugins")
-        shorthand_map: Dict[str, str] = {}
-        for route in known_routes:
-            parts = route.split("/")
-            shorthand_map[parts[-1].lower()] = route
-            shorthand_map[parts[0].lower()] = parts[0]
+        if not enabled:
+            recorded = self._apply_toggle_state(profile_dir, full_name, recorded, enabled=False, loader=loader)
 
+        self._record_installed_files(profile_dir, full_name, recorded)
+        return recorded
+
+    def _deploy_bepinex_mod(
+        self,
+        cache_dir: str,
+        profile_dir: str,
+        full_name: str,
+        game_record: dict,
+    ) -> List[str]:
+        _, uid, gid, _ = get_target_user_info()
+        recorded: List[str] = []
         has_bepinex_dir = os.path.isdir(os.path.join(cache_dir, "BepInEx"))
         plugin_subdir = safe_join(profile_dir, "BepInEx", "plugins", full_name)
 
@@ -141,18 +321,17 @@ class ModInstaller:
                 low = sub.lower()
                 if low == "config":
                     recorded.extend(
-                        self._copy_tree_collect(sub_src, safe_join(profile_dir, "BepInEx", "config"), profile_dir, skip_if_exists=True)
+                        self._copy_tree_collect(
+                            sub_src, safe_join(profile_dir, "BepInEx", "config"), profile_dir, skip_if_exists=True
+                        )
                     )
                 elif low in ("plugins", "patchers", "core", "monomod"):
-                    # Keep tracked files isolated inside <route>/<full_name>/ when sub contains loose files,
-                    # mirroring r2modman's subdir tracking.
                     dst_sub = safe_join(profile_dir, "BepInEx", sub, full_name)
                     recorded.extend(self._copy_tree_collect(sub_src, dst_sub, profile_dir))
                 else:
                     dst_sub = safe_join(profile_dir, "BepInEx", sub)
                     recorded.extend(self._copy_tree_collect(sub_src, dst_sub, profile_dir))
 
-        # Inspect remaining root entries in cache_dir
         for entry in os.listdir(cache_dir):
             src = os.path.join(cache_dir, entry)
             low = entry.lower()
@@ -161,7 +340,9 @@ class ModInstaller:
             if os.path.isdir(src):
                 if low == "config":
                     recorded.extend(
-                        self._copy_tree_collect(src, safe_join(profile_dir, "BepInEx", "config"), profile_dir, skip_if_exists=True)
+                        self._copy_tree_collect(
+                            src, safe_join(profile_dir, "BepInEx", "config"), profile_dir, skip_if_exists=True
+                        )
                     )
                 elif low in ("plugins", "patchers", "core", "monomod"):
                     dst_sub = safe_join(profile_dir, "BepInEx", low, full_name)
@@ -170,29 +351,222 @@ class ModInstaller:
                     dst_sub = safe_join(plugin_subdir, entry)
                     recorded.extend(self._copy_tree_collect(src, dst_sub, profile_dir))
             else:
-                # Root file (e.g. SomeMod.dll, readme, assetbundle) goes under BepInEx/plugins/<full_name>/
                 ensure_dir(plugin_subdir, uid, gid)
                 dst_f = safe_join(plugin_subdir, entry)
                 shutil.copy2(src, dst_f)
                 chown_path(dst_f, uid, gid)
                 recorded.append(os.path.relpath(dst_f, profile_dir))
-
-        if not enabled:
-            self._apply_dll_toggle_state(profile_dir, full_name, recorded, enabled=False)
-
-        self._record_installed_files(profile_dir, full_name, recorded)
         return recorded
 
-    def _apply_dll_toggle_state(
-        self, profile_dir: str, full_name: str, recorded_files: List[str], enabled: bool
+    def _deploy_melonloader_mod(self, cache_dir: str, profile_dir: str, full_name: str) -> List[str]:
+        """Deploy MelonLoader / RecursiveMelonLoader plugin files into Mods/<full_name> etc."""
+        _, uid, gid, _ = get_target_user_info()
+        recorded: List[str] = []
+        mods_subdir = safe_join(profile_dir, "Mods", full_name)
+
+        for entry in os.listdir(cache_dir):
+            src = os.path.join(cache_dir, entry)
+            low = entry.lower()
+            if low in META_IGNORE_FILES:
+                continue
+            if os.path.isdir(src):
+                if low in ("mods", "mod"):
+                    recorded.extend(self._copy_tree_collect(src, mods_subdir, profile_dir))
+                elif low == "plugins":
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "Plugins", full_name), profile_dir))
+                elif low == "userdata":
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "UserData", full_name), profile_dir))
+                elif low == "userlibs":
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "UserLibs", full_name), profile_dir))
+                else:
+                    recorded.extend(self._copy_tree_collect(src, safe_join(mods_subdir, entry), profile_dir))
+            else:
+                ensure_dir(mods_subdir, uid, gid)
+                dst_f = safe_join(mods_subdir, entry)
+                shutil.copy2(src, dst_f)
+                chown_path(dst_f, uid, gid)
+                recorded.append(os.path.relpath(dst_f, profile_dir))
+        return recorded
+
+    def _deploy_shimloader_mod(self, cache_dir: str, profile_dir: str, full_name: str) -> List[str]:
+        """Deploy Shimloader (UE4SS) plugin/pak/cfg/overlay files per r2modman rules."""
+        _, uid, gid, _ = get_target_user_info()
+        recorded: List[str] = []
+
+        shim_root = os.path.join(cache_dir, "shimloader")
+        if os.path.isdir(shim_root):
+            for sub in os.listdir(shim_root):
+                sub_src = os.path.join(shim_root, sub)
+                if not os.path.isdir(sub_src):
+                    continue
+                low = sub.lower()
+                if low in ("mod", "pak", "cfg", "overlay"):
+                    recorded.extend(
+                        self._copy_tree_collect(
+                            sub_src,
+                            safe_join(profile_dir, "shimloader", low, full_name),
+                            profile_dir,
+                            skip_if_exists=(low == "cfg"),
+                        )
+                    )
+                else:
+                    recorded.extend(
+                        self._copy_tree_collect(
+                            sub_src, safe_join(profile_dir, "shimloader", "mod", full_name, sub), profile_dir
+                        )
+                    )
+
+        for entry in os.listdir(cache_dir):
+            src = os.path.join(cache_dir, entry)
+            low = entry.lower()
+            if entry == "shimloader" or low in META_IGNORE_FILES:
+                continue
+            if os.path.isdir(src):
+                if low == "mod":
+                    recorded.extend(
+                        self._copy_tree_collect(src, safe_join(profile_dir, "shimloader", "mod", full_name), profile_dir)
+                    )
+                elif low in ("pak", "paks"):
+                    recorded.extend(
+                        self._copy_tree_collect(src, safe_join(profile_dir, "shimloader", "pak", full_name), profile_dir)
+                    )
+                elif low in ("cfg", "config"):
+                    recorded.extend(
+                        self._copy_tree_collect(
+                            src, safe_join(profile_dir, "shimloader", "cfg", full_name), profile_dir, skip_if_exists=True
+                        )
+                    )
+                elif low == "overlay":
+                    recorded.extend(
+                        self._copy_tree_collect(src, safe_join(profile_dir, "shimloader", "overlay", full_name), profile_dir)
+                    )
+                else:
+                    recorded.extend(
+                        self._copy_tree_collect(
+                            src, safe_join(profile_dir, "shimloader", "mod", full_name, entry), profile_dir
+                        )
+                    )
+            else:
+                route = "pak" if low.endswith(".pak") else "mod"
+                dst_dir = safe_join(profile_dir, "shimloader", route, full_name)
+                ensure_dir(dst_dir, uid, gid)
+                dst_f = safe_join(dst_dir, entry)
+                shutil.copy2(src, dst_f)
+                chown_path(dst_f, uid, gid)
+                recorded.append(os.path.relpath(dst_f, profile_dir))
+        return recorded
+
+    def _deploy_lovely_mod(self, cache_dir: str, profile_dir: str, full_name: str) -> List[str]:
+        """Deploy Lovely (Balatro) plugin files flat into mods/<full_name>/."""
+        _, uid, gid, _ = get_target_user_info()
+        recorded: List[str] = []
+        mod_dir = safe_join(profile_dir, "mods", full_name)
+        ensure_dir(mod_dir, uid, gid)
+
+        for entry in os.listdir(cache_dir):
+            src = os.path.join(cache_dir, entry)
+            low = entry.lower()
+            if low in META_IGNORE_FILES:
+                continue
+            if os.path.isdir(src):
+                recorded.extend(self._copy_tree_collect(src, safe_join(mod_dir, entry), profile_dir))
+            else:
+                dst_f = safe_join(mod_dir, entry)
+                shutil.copy2(src, dst_f)
+                chown_path(dst_f, uid, gid)
+                recorded.append(os.path.relpath(dst_f, profile_dir))
+        return recorded
+
+    def _deploy_rom_mod(self, cache_dir: str, profile_dir: str, full_name: str) -> List[str]:
+        """Deploy ReturnOfModding (Hades II / RoRR) files into ReturnOfModding/{plugins,plugins_data,config}/<full_name>."""
+        _, uid, gid, _ = get_target_user_info()
+        recorded: List[str] = []
+        plugins_dir = safe_join(profile_dir, "ReturnOfModding", "plugins", full_name)
+
+        rom_src = os.path.join(cache_dir, "ReturnOfModding")
+        if os.path.isdir(rom_src):
+            for sub in os.listdir(rom_src):
+                sub_src = os.path.join(rom_src, sub)
+                if not os.path.isdir(sub_src):
+                    continue
+                low = sub.lower()
+                if low in ("plugins", "plugins_data", "config"):
+                    recorded.extend(
+                        self._copy_tree_collect(
+                            sub_src,
+                            safe_join(profile_dir, "ReturnOfModding", low, full_name),
+                            profile_dir,
+                            skip_if_exists=(low == "config"),
+                        )
+                    )
+                else:
+                    recorded.extend(
+                        self._copy_tree_collect(sub_src, safe_join(plugins_dir, sub), profile_dir)
+                    )
+
+        for entry in os.listdir(cache_dir):
+            src = os.path.join(cache_dir, entry)
+            low = entry.lower()
+            if entry == "ReturnOfModding" or low in META_IGNORE_FILES:
+                continue
+            if os.path.isdir(src):
+                if low in ("plugins", "plugins_data", "config"):
+                    recorded.extend(
+                        self._copy_tree_collect(
+                            src,
+                            safe_join(profile_dir, "ReturnOfModding", low, full_name),
+                            profile_dir,
+                            skip_if_exists=(low == "config"),
+                        )
+                    )
+                else:
+                    recorded.extend(self._copy_tree_collect(src, safe_join(plugins_dir, entry), profile_dir))
+            else:
+                ensure_dir(plugins_dir, uid, gid)
+                dst_f = safe_join(plugins_dir, entry)
+                shutil.copy2(src, dst_f)
+                chown_path(dst_f, uid, gid)
+                recorded.append(os.path.relpath(dst_f, profile_dir))
+        return recorded
+
+    def _apply_toggle_state(
+        self,
+        profile_dir: str,
+        full_name: str,
+        recorded_files: List[str],
+        enabled: bool,
+        loader: str = "bepinex",
     ) -> List[str]:
-        """Rename plugin DLLs with/without .old just like r2modman."""
+        """Toggle a mod enabled/disabled using each loader's native mechanism (.old or .lovelyignore)."""
+        loader = (loader or "bepinex").lower()
+
+        if loader == "lovely":
+            mod_dir = safe_join(profile_dir, "mods", full_name)
+            if os.path.isdir(mod_dir):
+                ignore_file = safe_join(mod_dir, ".lovelyignore")
+                if enabled:
+                    if os.path.isfile(ignore_file):
+                        try:
+                            os.unlink(ignore_file)
+                        except OSError:
+                            pass
+                else:
+                    atomic_write_text(ignore_file, "")
+            return list(recorded_files)
+
+        toggle_exts = TOGGLE_EXTS_BY_LOADER.get(loader, (".dll", ".mm.dll"))
         candidates = set()
         for rel in recorded_files:
             candidates.add(safe_join(profile_dir, rel))
 
-        # Also check r2modman's canonical plugin/patcher subdirectories for bidirectional toggle support.
-        for base_sub in ("BepInEx/plugins", "BepInEx/patchers", "BepInEx/monomod"):
+        search_bases = {
+            "melonloader": ("Mods", "Plugins"),
+            "recursive-melonloader": ("Mods", "Plugins"),
+            "shimloader": ("shimloader/mod", "shimloader/pak"),
+            "return-of-modding": ("ReturnOfModding/plugins",),
+        }.get(loader, ("BepInEx/plugins", "BepInEx/patchers", "BepInEx/monomod"))
+
+        for base_sub in search_bases:
             mod_dir = safe_join(profile_dir, base_sub, full_name)
             if os.path.isdir(mod_dir):
                 for root, _, files in os.walk(mod_dir):
@@ -204,10 +578,12 @@ class ModInstaller:
             if not os.path.isfile(fpath):
                 continue
             low = fpath.lower()
-            if enabled and low.endswith(".dll.old"):
+            if os.path.basename(low) in PROXY_DLL_NAMES:
+                continue
+            if enabled and any(low.endswith(ext + ".old") for ext in toggle_exts):
                 new_path = fpath[:-4]
                 os.replace(fpath, new_path)
-            elif not enabled and any(low.endswith(ext) for ext in TOGGLE_BINARY_EXTS):
+            elif not enabled and any(low.endswith(ext) for ext in toggle_exts):
                 new_path = fpath + ".old"
                 os.replace(fpath, new_path)
             else:
@@ -273,7 +649,7 @@ class ModInstaller:
 
             # Remove previous version files cleanly before upgrading/reinstalling
             if full_name in by_name:
-                self._remove_mod_files(profile_dir, full_name)
+                self._remove_mod_files(profile_dir, full_name, game_record=game_record)
 
             self._deploy_from_cache(cache_dir, profile_dir, full_name, game_record, enabled=want_enabled)
             new_entry = self.r2_store.build_manifest_v2(pkg, ver, enabled=want_enabled)
@@ -330,30 +706,85 @@ class ModInstaller:
         res["updatedCount"] = len(to_update)
         return res
 
-    def _remove_mod_files(self, profile_dir: str, full_name: str) -> None:
+    def _remove_mod_files(self, profile_dir: str, full_name: str, game_record: Optional[dict] = None) -> None:
+        loader = self._get_loader(game_record or {})
+        fn_low = (full_name or "").lower()
+        is_pack = bool(
+            (self.ecosystem and self.ecosystem.get_modloader_mapping(full_name, loader))
+            or any(k in fn_low for k in ("bepinexpack", "melonloader", "shimloader", "lovely", "returnofmodding", "hell2modding"))
+        )
+
         recorded = self._read_recorded_files(profile_dir, full_name)
         for rel in recorded:
-            if "BepInEx/config/" in rel.replace("\\", "/") or rel.replace("\\", "/").startswith("BepInEx/config/"):
-                continue  # Preserve user configs on uninstall/upgrade just like r2modman
+            norm = rel.replace("\\", "/")
+            if (
+                norm.startswith("BepInEx/config/")
+                or "/config/" in norm
+                or norm.startswith("shimloader/cfg/")
+                or (norm.startswith("ReturnOfModding/plugins_data/") and "/cache/" in norm)
+            ):
+                continue  # Preserve user configs and RoM cache on uninstall/upgrade
             fpath = safe_join(profile_dir, rel)
-            for candidate in (fpath, fpath + ".old"):
+            for candidate in (
+                fpath,
+                fpath + ".old",
+            ):
                 if os.path.isfile(candidate):
                     try:
                         os.unlink(candidate)
                     except OSError:
                         pass
 
-        # Remove r2modman plugin/patcher/monomod/core subdirs named after the package
-        for sub in ("BepInEx/plugins", "BepInEx/patchers", "BepInEx/monomod"):
-            mod_dir = safe_join(profile_dir, sub, full_name)
-            if os.path.isdir(mod_dir):
-                shutil.rmtree(mod_dir, ignore_errors=True)
+        # Remove canonical loader mod subdirs named after the package (never touching configs or RoM cache)
+        rm_subdirs = {
+            "melonloader": ("Mods", "Plugins", "UserLibs"),
+            "recursive-melonloader": ("Mods", "Plugins", "UserLibs"),
+            "shimloader": ("shimloader/mod", "shimloader/pak", "shimloader/overlay"),
+            "lovely": ("mods",),
+            "return-of-modding": ("ReturnOfModding/plugins",),
+        }.get(loader, ("BepInEx/plugins", "BepInEx/patchers", "BepInEx/monomod"))
 
-        # If uninstalling BepInExPack itself, remove BepInEx/core
-        if "bepinexpack" in full_name.lower():
-            core_dir = safe_join(profile_dir, "BepInEx", "core")
-            if os.path.isdir(core_dir):
-                shutil.rmtree(core_dir, ignore_errors=True)
+        if not is_pack:
+            for sub in rm_subdirs:
+                mod_dir = safe_join(profile_dir, sub, full_name)
+                if os.path.isdir(mod_dir):
+                    shutil.rmtree(mod_dir, ignore_errors=True)
+            if loader == "return-of-modding":
+                pdata_dir = safe_join(profile_dir, "ReturnOfModding", "plugins_data", full_name)
+                if os.path.isdir(pdata_dir):
+                    for entry in os.listdir(pdata_dir):
+                        if entry == "cache":
+                            continue
+                        p = os.path.join(pdata_dir, entry)
+                        if os.path.isdir(p):
+                            shutil.rmtree(p, ignore_errors=True)
+                        else:
+                            try:
+                                os.unlink(p)
+                            except OSError:
+                                pass
+        else:
+            # Clean loader pack runtime directories
+            if "bepinex" in loader:
+                core_dir = safe_join(profile_dir, "BepInEx", "core")
+                if os.path.isdir(core_dir):
+                    shutil.rmtree(core_dir, ignore_errors=True)
+            elif "melonloader" in loader:
+                ml_dir = safe_join(profile_dir, "MelonLoader")
+                if os.path.isdir(ml_dir):
+                    shutil.rmtree(ml_dir, ignore_errors=True)
+            elif loader == "shimloader":
+                ue_dir = safe_join(profile_dir, "UE4SS")
+                if os.path.isdir(ue_dir):
+                    shutil.rmtree(ue_dir, ignore_errors=True)
+            elif loader == "lovely":
+                lv_dir = safe_join(profile_dir, "mods", "lovely")
+                if os.path.isdir(lv_dir):
+                    shutil.rmtree(lv_dir, ignore_errors=True)
+            elif loader == "return-of-modding":
+                rom_rt = safe_join(profile_dir, "ReturnOfModding", "ReturnOfModding")
+                if os.path.isdir(rom_rt):
+                    shutil.rmtree(rom_rt, ignore_errors=True)
 
         sfile = self._state_file(profile_dir, full_name)
         if os.path.isfile(sfile):
@@ -375,8 +806,9 @@ class ModInstaller:
         if not found:
             raise ValueError(f"Mod {full_name} not found in profile {profile_name}")
 
+        loader = self._get_loader(game_record)
         recorded = self._read_recorded_files(profile_dir, full_name)
-        updated = self._apply_dll_toggle_state(profile_dir, full_name, recorded, enabled=bool(enabled))
+        updated = self._apply_toggle_state(profile_dir, full_name, recorded, enabled=bool(enabled), loader=loader)
         if recorded:
             self._record_installed_files(profile_dir, full_name, updated)
         self.r2_store.write_mods(internal_name, profile_name, mods)
@@ -387,7 +819,7 @@ class ModInstaller:
         profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
         mods = self.r2_store.read_mods(internal_name, profile_name)
         new_mods = [m for m in mods if m.get("name") != full_name]
-        self._remove_mod_files(profile_dir, full_name)
+        self._remove_mod_files(profile_dir, full_name, game_record=game_record)
         self.r2_store.write_mods(internal_name, profile_name, new_mods)
         return {"ok": True, "removed": full_name, "totalMods": len(new_mods)}
 
@@ -494,18 +926,31 @@ class ModInstaller:
                         zf.write(fpath, arcname)
                         files_included += 1
 
-            # Include other top-level/profile config files outside excluded dirs
+            # Include other top-level/profile config files outside loader runtime folders
             for root, dirs, files in os.walk(profile_dir):
                 rel_root = os.path.relpath(root, profile_dir).replace("\\", "/")
-                # Prune excluded folders matching r2modman ProfileModList.ts
-                dirs[:] = [
-                    d for d in dirs
-                    if d not in ("dotnet", "_state", "MelonLoader")
-                    and not (rel_root == "BepInEx" and d == "config")
-                ]
+                # Prune loader binary/runtime folders while preserving config dirs
+                pruned = []
+                for d in dirs:
+                    if d in ("dotnet", "_state", "MelonLoader", "UE4SS"):
+                        continue
+                    if rel_root == "." and d in ("Mods", "Plugins", "UserLibs"):
+                        continue
+                    if rel_root == "BepInEx" and d in ("config", "core"):
+                        continue
+                    if rel_root == "shimloader" and d in ("mod", "pak", "overlay"):
+                        continue
+                    if rel_root == "ReturnOfModding" and d in ("plugins", "ReturnOfModding"):
+                        continue
+                    pruned.append(d)
+                dirs[:] = pruned
+
                 for fn in files:
                     low = fn.lower()
-                    if low == "mods.yml" or (rel_root.startswith("BepInEx/plugins/") and low == "manifest.json"):
+                    if low == "mods.yml" or (
+                        low == "manifest.json"
+                        and (rel_root.startswith("BepInEx/plugins/") or rel_root.startswith("mods/"))
+                    ):
                         continue
                     if low.endswith(CONFIG_EXTENSIONS):
                         fpath = os.path.join(root, fn)

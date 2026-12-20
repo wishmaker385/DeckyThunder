@@ -16,13 +16,14 @@ Unlike standalone Decky mod tools that invent their own folder layouts, DeckyThu
    - Fetch, cache locally, search, sort, and paginate per-community package listings (`/c/<community>/api/v1/package/`).
    - Resolve dependency trees recursively (`Namespace-Name-Version`), download packages into `<DataDir>/<Game>/cache/`, and deploy into the active profile following `ecosystem.json` `installRules`.
    - Enable/disable/uninstall mods cleanly, mirroring `r2modman`'s `.old` renaming + `mods.yml` `enabled` boolean.
-5. **Steam Launch Integration:**
-   - Detect Doorstop v3 (`--doorstop-enable true --doorstop-target ...`) vs. Doorstop v4 (`--doorstop-enabled true --doorstop-target-assembly ...`) from `.doorstop_version`.
-   - Deploy loader shims (`winhttp.dll`, `doorstop_config.ini`, `.doorstop_version`) into the Steam game install folder for Proton/BepInEx games (and `linux_wrapper.sh` support where applicable).
+5. **Multi-Loader Deployment & Steam Launch Integration:**
+   - Resolves `modloaderPackages` from `ecosystem.json` and dispatches pack deployment, mod routing, toggling (`.old` vs `.lovelyignore`), uninstall cleanup/config preservation, and `.r2z` export pruning across **BepInEx / BepInEx IL2CPP**, **MelonLoader / Recursive MelonLoader**, **Shimloader (UE4SS)**, **Lovely**, and **ReturnOfModding**.
+   - Auto-detects the shipped proxy DLL (`winhttp.dll`, `version.dll`, `dwmapi.dll`, `winmm.dll`, `d3d12.dll`), syncs loader root files (plus `UE4SS.dll`/`UE4SS-settings.ini` and Doorstop files) into the resolved Steam executable directory, and generates exact `WINEDLLOVERRIDES` + loader CLI flags (including Doorstop v3 vs v4 auto-detection from `.doorstop_version` and `linux_wrapper.sh` support).
    - Provide **Copy Launch Options**, **Apply Modded / Vanilla to Steam Properties** (`SteamClient.Apps.SetAppLaunchOptions`), and **Launch Modded Directly** (`SteamClient.Apps.RunGame`).
 
-### v1 Explicit Non-Goals / Phased Scope
-- Full support for non-Unity/non-BepInEx specialty loaders (e.g., Northstar, GDWeave, ReturnOfModding, ShimLoader) is structured into `installer.py` adapters for Phase 2; v1 prioritizes **BepInEx / Doorstop Unity games** (which make up the vast majority of Thunderstore communities, such as *Bomb Rush Cyberfunk*, *Lethal Company*, *Risk of Rain 2*, *Valheim*, *Content Warning*, *Enter the Gungeon*, etc.) alongside direct-file fallback deployment.
+### Phase Roadmap
+- **Phase 1 (Implemented):** Multi-loader Thunderstore parity across `bepinex`, `bepinex-il2cpp`, `melonloader`, `recursive-melonloader`, `shimloader`, `lovely`, and `return-of-modding`.
+- **Phase 2+ (Planned):** Specialty loaders (e.g., Godot/GDWeave, Northstar) and additional mod sources such as GameBanana.
 
 ---
 

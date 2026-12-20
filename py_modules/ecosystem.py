@@ -20,6 +20,7 @@ class EcosystemRegistry:
         self.cache_path = os.path.join(self.runtime_dir, "ecosystem.json")
         self._games_by_label: Dict[str, dict] = {}
         self._labels_by_appid: Dict[str, str] = {}
+        self._modloader_packages: List[dict] = []
         self._loaded_at: float = 0.0
 
     def _index_schema(self, raw: Dict[str, Any]) -> None:
@@ -71,6 +72,9 @@ class EcosystemRegistry:
 
         self._games_by_label = by_label
         self._labels_by_appid = by_appid
+        self._modloader_packages = [
+            p for p in (raw.get("modloaderPackages") or []) if isinstance(p, dict)
+        ]
 
     def load(self, force_refresh: bool = False) -> None:
         now = time.time()
@@ -111,3 +115,19 @@ class EcosystemRegistry:
     def list_all(self) -> List[dict]:
         self.load()
         return sorted(self._games_by_label.values(), key=lambda x: x["displayName"].lower())
+
+    def get_modloader_mapping(self, full_name: str, loader: Optional[str] = None) -> Optional[dict]:
+        """Match full_name against schema modloaderPackages (optionally constrained to loader)."""
+        self.load()
+        fn_low = (full_name or "").lower()
+        ldr_low = (loader or "").lower()
+        for entry in self._modloader_packages:
+            if str(entry.get("packageId") or "").lower() == fn_low:
+                if not ldr_low or str(entry.get("loader") or "").lower() == ldr_low:
+                    return entry
+        # Broaden if loader string differs slightly (e.g. bepinex-il2cpp vs bepinex)
+        if ldr_low:
+            for entry in self._modloader_packages:
+                if str(entry.get("packageId") or "").lower() == fn_low:
+                    return entry
+        return None

@@ -123,7 +123,7 @@ class Plugin:
         self.ecosystem = EcosystemRegistry(runtime_dir)
         self.ts_client = ThunderstoreClient(runtime_dir)
         self.r2_store = R2Store(data_dir)
-        self.installer = ModInstaller(self.r2_store, self.ts_client)
+        self.installer = ModInstaller(self.r2_store, self.ts_client, self.ecosystem)
         decky.logger.info(f"DeckyThunder initialized (r2_data_dir={data_dir})")
 
     async def _unload(self) -> None:
@@ -227,7 +227,9 @@ class Plugin:
                     "dependencies": m.get("dependencies") or [],
                     "icon": self._resolve_mod_icon(internal, active_profile, name, ver_str) if name else "",
                 })
-            launch_info = build_launch_info(game_rec, steam_game, self.r2_store, active_profile, sync_shims=False)
+            launch_info = build_launch_info(
+                game_rec, steam_game, self.r2_store, active_profile, sync_shims=False, ecosystem=self.ecosystem
+            )
             appid = steam_game["appid"] if steam_game else (game_rec["steamAppIds"][0] if game_rec.get("steamAppIds") else "")
             return {
                 "ok": True,
@@ -319,6 +321,16 @@ class Plugin:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def _has_installed_loader_pack(self, installed_items: List[str], loader: str) -> bool:
+        for item in installed_items:
+            pkg_name, _ = parse_package_string(item)
+            if self.ecosystem.get_modloader_mapping(pkg_name, loader):
+                return True
+            low = pkg_name.lower()
+            if any(k in low for k in ("bepinex", "melonloader", "shimloader", "lovely", "returnofmodding", "hell2modding")):
+                return True
+        return False
+
     async def install_mod(
         self,
         community: str,
@@ -334,8 +346,10 @@ class Plugin:
                 profile_name,
                 [(pkg_name, version or parsed_ver)],
             )
-            if any("bepinex" in item.lower() for item in (res.get("installed") or [])):
-                build_launch_info(game_rec, steam_game, self.r2_store, profile_name, sync_shims=True)
+            if self._has_installed_loader_pack(res.get("installed") or [], game_rec.get("packageLoader") or ""):
+                build_launch_info(
+                    game_rec, steam_game, self.r2_store, profile_name, sync_shims=True, ecosystem=self.ecosystem
+                )
             return {"ok": True, **res}
 
         try:
@@ -348,8 +362,10 @@ class Plugin:
         def _work() -> Dict[str, Any]:
             game_rec, steam_game = self._resolve_game_and_steam(community)
             res = self.installer.update_all_mods(game_rec, profile_name)
-            if any("bepinex" in item.lower() for item in (res.get("installed") or [])):
-                build_launch_info(game_rec, steam_game, self.r2_store, profile_name, sync_shims=True)
+            if self._has_installed_loader_pack(res.get("installed") or [], game_rec.get("packageLoader") or ""):
+                build_launch_info(
+                    game_rec, steam_game, self.r2_store, profile_name, sync_shims=True, ecosystem=self.ecosystem
+                )
             return {"ok": True, **res}
 
         try:
@@ -409,11 +425,13 @@ class Plugin:
             return {"ok": False, "error": str(e)}
 
     async def prepare_launch(self, community: str, profile_name: str) -> Dict[str, Any]:
-        """Ensure Doorstop/BepInEx shims are synced to the game folder and return exact Steam launch options."""
+        """Ensure loader shims are synced to the game folder and return exact Steam launch options."""
         def _work() -> Dict[str, Any]:
             game_rec, steam_game = self._resolve_game_and_steam(community)
             self._set_selected_profile(community, profile_name)
-            info = build_launch_info(game_rec, steam_game, self.r2_store, profile_name, sync_shims=True)
+            info = build_launch_info(
+                game_rec, steam_game, self.r2_store, profile_name, sync_shims=True, ecosystem=self.ecosystem
+            )
             return {"ok": True, **info}
 
         try:
@@ -426,12 +444,22 @@ class Plugin:
         def _work() -> Dict[str, Any]:
             game_rec, steam_game = self._resolve_game_and_steam(community)
             self._set_selected_profile(community, profile_name)
-            info = build_launch_info(game_rec, steam_game, self.r2_store, profile_name, sync_shims=True)
+            info = build_launch_info(
+                game_rec, steam_game, self.r2_store, profile_name, sync_shims=True, ecosystem=self.ecosystem
+            )
             appid = steam_game["appid"] if steam_game else (game_rec["steamAppIds"][0] if game_rec.get("steamAppIds") else "")
             vdf_updated = 0
             if appid:
                 existing = read_steam_launch_options(appid)
-                if "--r2profile" not in existing and "--doorstop-" not in existing:
+                modded_tokens = (
+                    "--r2profile",
+                    "--doorstop-",
+                    "--melonloader.basedir",
+                    "--rom_modding_root_folder",
+                    "--pak-dir",
+                    "--mod-dir",
+                )
+                if not any(tok in existing for tok in modded_tokens):
                     backups = self.settings.setdefault("vanilla_launch_backups", {})
                     if str(appid) not in backups:
                         backups[str(appid)] = existing

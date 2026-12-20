@@ -293,7 +293,7 @@ class ModInstaller:
             return recorded
 
         if loader in ("melonloader", "recursive-melonloader"):
-            recorded = self._deploy_melonloader_mod(cache_dir, profile_dir, full_name)
+            recorded = self._deploy_melonloader_mod(cache_dir, profile_dir, full_name, loader=loader)
         elif loader == "shimloader":
             recorded = self._deploy_shimloader_mod(cache_dir, profile_dir, full_name)
         elif loader == "lovely":
@@ -367,12 +367,50 @@ class ModInstaller:
                 recorded.append(os.path.relpath(dst_f, profile_dir))
         return recorded
 
-    def _deploy_melonloader_mod(self, cache_dir: str, profile_dir: str, full_name: str) -> List[str]:
-        """Deploy MelonLoader / RecursiveMelonLoader plugin files into Mods/<full_name> etc."""
+    def _deploy_melonloader_mod(
+        self,
+        cache_dir: str,
+        profile_dir: str,
+        full_name: str,
+        loader: str = "recursive-melonloader",
+    ) -> List[str]:
+        """Deploy MelonLoader / RecursiveMelonLoader plugin files per r2modman rules.
+
+        recursive-melonloader (MelonLoader >= 0.7): copies UserData/* -> UserData/<full_name>/
+        and everything else INCLUDING manifest.json -> Mods/<full_name>/ so MelonFolderHandler
+        discovers subfolders, nested Mods/, Plugins/, and UserLibs/.
+        Legacy melonloader: copies Mods/Plugins/UserLibs/UserData directly into profile root.
+        """
         _, uid, gid, _ = get_target_user_info()
         recorded: List[str] = []
-        mods_subdir = safe_join(profile_dir, "Mods", full_name)
+        recursive = (loader or "").lower() == "recursive-melonloader"
 
+        if recursive:
+            mods_subdir = safe_join(profile_dir, "Mods", full_name)
+            ensure_dir(mods_subdir, uid, gid)
+            for entry in os.listdir(cache_dir):
+                src = os.path.join(cache_dir, entry)
+                low = entry.lower()
+                # Preserve manifest.json because MelonLoader >= 0.7 requires it inside Mods/<pkg>/
+                if low != "manifest.json" and low in META_IGNORE_FILES:
+                    continue
+                if os.path.isdir(src):
+                    if low == "userdata":
+                        recorded.extend(
+                            self._copy_tree_collect(src, safe_join(profile_dir, "UserData", full_name), profile_dir)
+                        )
+                    else:
+                        recorded.extend(
+                            self._copy_tree_collect(src, safe_join(mods_subdir, entry), profile_dir)
+                        )
+                else:
+                    dst_f = safe_join(mods_subdir, entry)
+                    shutil.copy2(src, dst_f)
+                    chown_path(dst_f, uid, gid)
+                    recorded.append(os.path.relpath(dst_f, profile_dir))
+            return recorded
+
+        # Legacy non-recursive melonloader: flat into Mods/, Plugins/, UserLibs/, UserData/
         for entry in os.listdir(cache_dir):
             src = os.path.join(cache_dir, entry)
             low = entry.lower()
@@ -380,18 +418,19 @@ class ModInstaller:
                 continue
             if os.path.isdir(src):
                 if low in ("mods", "mod"):
-                    recorded.extend(self._copy_tree_collect(src, mods_subdir, profile_dir))
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "Mods"), profile_dir))
                 elif low == "plugins":
-                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "Plugins", full_name), profile_dir))
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "Plugins"), profile_dir))
                 elif low == "userdata":
-                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "UserData", full_name), profile_dir))
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "UserData"), profile_dir))
                 elif low == "userlibs":
-                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "UserLibs", full_name), profile_dir))
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "UserLibs"), profile_dir))
                 else:
-                    recorded.extend(self._copy_tree_collect(src, safe_join(mods_subdir, entry), profile_dir))
+                    recorded.extend(self._copy_tree_collect(src, safe_join(profile_dir, "Mods", entry), profile_dir))
             else:
-                ensure_dir(mods_subdir, uid, gid)
-                dst_f = safe_join(mods_subdir, entry)
+                dst_dir = safe_join(profile_dir, "Mods")
+                ensure_dir(dst_dir, uid, gid)
+                dst_f = safe_join(dst_dir, entry)
                 shutil.copy2(src, dst_f)
                 chown_path(dst_f, uid, gid)
                 recorded.append(os.path.relpath(dst_f, profile_dir))

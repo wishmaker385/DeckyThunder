@@ -1,5 +1,5 @@
 Hey, this is 100% AI slop btw. I'll cleanup this readme later but just know this was built entirely by Gemini with minimal steering on my part aside from feedback.
-Curtrently tested in Bazzite on the AMD BC-250. I'll test this on a SteamDeck with SteamOS later.
+Currently tested in Bazzite on the AMD BC-250. I'll test this on a SteamDeck with SteamOS later and update.
 # DeckyThunder (`decky-thunderstore`)
 
 A **Decky Loader** plugin for SteamOS / Bazzite Game Mode that brings **`r2modman`-compatible Thunderstore mod management** directly into Steam Big Picture / Quick Access Menu (QAM).
@@ -41,11 +41,9 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 
 ---
 
-## Requirements
+## Requirement
 
 - **Decky Loader** (`api_version: 1`, tested on Decky Loader `v4.0.0`) on SteamOS / Bazzite / Linux.
-- Zero external Python packages required — `main.py` and `py_modules/` run on pure Python stdlib (`urllib.request`, `zipfile`, `json`, plus built-in VDF and YAML subset parsers when `vdf`/`PyYAML` are absent).
-- Zero frontend build step required — `dist/index.js` is a standalone ES module using Decky's `SP_REACT`, `window.DFL`, and `window.__DECKY_SECRET_INTERNALS_...` runtime globals.
 
 ---
 

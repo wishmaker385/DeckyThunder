@@ -51,7 +51,12 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 
 ## Installation
 
-### From Source (Local / SSH Copy)
+### Option 1: From GitHub Releases (Recommended)
+1. Download **`DeckyThunder-v0.1.0.zip`** from the [Releases page](https://github.com/wishmaker385/DeckyThunder/releases).
+2. In Steam Game Mode, open **Decky -> Settings (gear icon) -> Developer** (enable Developer Mode if needed) and choose **Install Plugin from ZIP** (or paste the release ZIP URL into **Install Plugin from URL**).
+3. Restart Decky Loader or your Steam session if prompted, then open **DeckyThunder** in the Quick Access Menu (`...`).
+
+### Option 2: From Source (Manual / SSH Copy)
 1. Copy the plugin directory to Decky's plugins folder (requiring root ownership for `flags: ["root"]`):
    ```bash
    sudo mkdir -p ~/homebrew/plugins/decky-thunderstore

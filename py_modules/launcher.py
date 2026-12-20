@@ -125,7 +125,7 @@ def _resolve_pack_root_source(
 
 
 def resolve_game_install_dir(game_record: dict, installed_game: Optional[dict]) -> Optional[str]:
-    """Resolve the Steam game directory where proxy DLLs / doorstop_config.ini live."""
+    """Resolve the Steam executable directory where loader proxy DLLs belong."""
     if not installed_game:
         return None
     base = installed_game.get("install_path")
@@ -134,12 +134,31 @@ def resolve_game_install_dir(game_record: dict, installed_game: Optional[dict]) 
 
     # Ecosystem steamFolderName can include a subpath like "Hades II/Ship"
     steam_folder = (game_record.get("steamFolderName") or "").replace("\\", "/").strip("/")
+    resolved = base
     if "/" in steam_folder:
         suffix = steam_folder.split("/", 1)[1]
         sub = os.path.join(base, suffix)
         if os.path.isdir(sub):
-            return sub
-    return base
+            resolved = sub
+
+    # Shimloader / UE4SS proxy DLLs (dwmapi.dll, ue4ss.dll) must sit next to the
+    # *-Win64-Shipping.exe binary in <dataFolderName>/Binaries/Win64 (per r2modman ModLinker).
+    loader = (game_record.get("packageLoader") or "bepinex").lower()
+    if loader == "shimloader":
+        data_folder = (game_record.get("dataFolderName") or "").replace("\\", "/").strip("/")
+        if data_folder:
+            win64 = os.path.join(resolved, data_folder, "Binaries", "Win64")
+            if os.path.isdir(win64):
+                return win64
+        try:
+            for entry in os.listdir(resolved):
+                win64 = os.path.join(resolved, entry, "Binaries", "Win64")
+                if os.path.isdir(win64) and any(f.lower().endswith(".exe") for f in os.listdir(win64)):
+                    return win64
+        except OSError:
+            pass
+
+    return resolved
 
 
 def detect_doorstop_major(pack_source: Optional[str], game_dir: Optional[str]) -> int:
@@ -215,11 +234,11 @@ def sync_loader_shims(
             if pack_src:
                 ue4ss_dirs.append(os.path.join(pack_src, "UE4SS"))
             ue4ss_dirs.append(os.path.join(profile_dir, "UE4SS"))
-            for target_file in ("ue4ss.dll", "ue4ss-settings.ini"):
+            for target_file, dst_name in (("ue4ss.dll", "ue4ss.dll"), ("ue4ss-settings.ini", "UE4SS-settings.ini")):
                 for udir in ue4ss_dirs:
                     hit = _find_case_insensitive_file(udir, target_file)
                     if hit:
-                        synced.append(_copy_game_file(hit, game_dir))
+                        synced.append(_copy_game_file(hit, game_dir, dst_name=dst_name))
                         break
         elif loader == "lovely":
             for fname in ("winmm.dll", "version.dll"):

@@ -1,3 +1,5 @@
+Hey, this is 100% AI slop btw. I'll cleanup this readme later but just know this was built entirely by Gemini with minimal steering on my part aside from feedback.
+Curtrently tested in Bazzite on the AMD BC-250. I'll test this on a SteamDeck with SteamOS later.
 # DeckyThunder (`decky-thunderstore`)
 
 A **Decky Loader** plugin for SteamOS / Bazzite Game Mode that brings **`r2modman`-compatible Thunderstore mod management** directly into Steam Big Picture / Quick Access Menu (QAM).

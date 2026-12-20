@@ -356,12 +356,16 @@ def build_launch_info(
                 f"{proxy_dll} not yet in game directory (will be synced automatically on Prepare/Launch if MelonLoader is cached)."
             )
     elif loader == "shimloader":
+        def _wine_dir(sub: str) -> str:
+            p = os.path.join(profile_dir, "shimloader", sub).replace("\\", "/")
+            return p if (len(p) >= 2 and p[1] == ":") else f"Z:{p}"
+
         launch_options = (
             f"{override_prefix} "
-            f'--mod-dir "{os.path.join(profile_dir, "shimloader", "mod")}" '
-            f'--pak-dir "{os.path.join(profile_dir, "shimloader", "pak")}" '
-            f'--cfg-dir "{os.path.join(profile_dir, "shimloader", "cfg")}" '
-            f'--overlay-dir "{os.path.join(profile_dir, "shimloader", "overlay")}"'
+            f'--mod-dir "{_wine_dir("mod")}" '
+            f'--pak-dir "{_wine_dir("pak")}" '
+            f'--cfg-dir "{_wine_dir("cfg")}" '
+            f'--overlay-dir "{_wine_dir("overlay")}"'
         )
         mode = "shimloader"
         ue4ss_in_game = bool(_find_case_insensitive_file(game_dir, "ue4ss.dll"))

@@ -2,7 +2,6 @@
 
 import json
 import os
-import pwd
 import re
 import ssl
 import tempfile
@@ -10,6 +9,29 @@ import urllib.error
 import urllib.request
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import pwd
+except ImportError:  # Windows dev/test environment
+    pwd = None  # type: ignore[assignment]
+
+
+def get_plugin_version() -> str:
+    """Read plugin version from package.json, falling back to '0.3.0'."""
+    try:
+        pkg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "package.json")
+        if os.path.isfile(pkg_path):
+            with open(pkg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            ver = str(data.get("version") or "").strip()
+            if ver:
+                return ver
+    except Exception:
+        pass
+    return "0.3.0"
+
+
+PLUGIN_USER_AGENT = f"DeckyThunder/{get_plugin_version()} (Linux; SteamOS)"
 
 
 class HTTPErrorStatus(RuntimeError):
@@ -39,7 +61,7 @@ def http_get_bytes(url: str, timeout: int = 30) -> bytes:
     """Fetch raw bytes over HTTPS/HTTP using stdlib urllib."""
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "DeckyThunder/0.1.0 (Linux; SteamOS)"},
+        headers={"User-Agent": PLUGIN_USER_AGENT},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
@@ -61,7 +83,7 @@ def http_post_bytes_json(
         method="POST",
         headers={
             "Content-Type": content_type,
-            "User-Agent": "DeckyThunder/0.1.0 (Linux; SteamOS)",
+            "User-Agent": PLUGIN_USER_AGENT,
         },
     )
     try:
@@ -311,7 +333,7 @@ def get_target_user_info() -> Tuple[str, int, int, str]:
         except Exception:
             username = None
 
-    if username:
+    if username and pwd is not None:
         try:
             pw = pwd.getpwnam(username)
             return pw.pw_name, pw.pw_uid, pw.pw_gid, pw.pw_dir
@@ -319,17 +341,21 @@ def get_target_user_info() -> Tuple[str, int, int, str]:
             pass
 
     home = os.environ.get("DECKY_USER_HOME") or os.path.expanduser("~")
-    try:
-        st = os.stat(home)
-        pw = pwd.getpwuid(st.st_uid)
-        return pw.pw_name, pw.pw_uid, pw.pw_gid, pw.pw_dir
-    except Exception:
-        return "root", os.getuid(), os.getgid(), home
+    if pwd is not None:
+        try:
+            st = os.stat(home)
+            pw = pwd.getpwuid(st.st_uid)
+            return pw.pw_name, pw.pw_uid, pw.pw_gid, pw.pw_dir
+        except Exception:
+            pass
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    gid = os.getgid() if hasattr(os, "getgid") else 0
+    return username or "user", uid, gid, home
 
 
 def chown_path(path: str, uid: int, gid: int) -> None:
     """Set uid/gid on a path when running as root, ignoring errors."""
-    if os.geteuid() != 0:
+    if not hasattr(os, "geteuid") or not hasattr(os, "chown") or os.geteuid() != 0:
         return
     try:
         os.chown(path, uid, gid)
@@ -358,7 +384,7 @@ def ensure_dir(path: str, uid: Optional[int] = None, gid: Optional[int] = None) 
 
 def chown_tree(root: str, uid: Optional[int] = None, gid: Optional[int] = None) -> None:
     """Recursively chown a directory tree to the target user."""
-    if os.geteuid() != 0:
+    if not hasattr(os, "geteuid") or not hasattr(os, "chown") or os.geteuid() != 0:
         return
     if uid is None or gid is None:
         _, uid, gid, _ = get_target_user_info()
@@ -410,6 +436,20 @@ def sanitize_profile_name(name: str) -> str:
     if not cleaned or cleaned in (".", "..") or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
         raise ValueError("Invalid profile name")
     return cleaned
+
+
+def dir_size_bytes(path: str) -> int:
+    """Return total size in bytes of regular files under path."""
+    if not path or not os.path.isdir(path):
+        return 0
+    total = 0
+    for dirpath, _, filenames in os.walk(path):
+        for fname in filenames:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, fname))
+            except OSError:
+                pass
+    return total
 
 
 def safe_extract_zip(zf: zipfile.ZipFile, dest_dir: str, uid: Optional[int] = None, gid: Optional[int] = None) -> None:

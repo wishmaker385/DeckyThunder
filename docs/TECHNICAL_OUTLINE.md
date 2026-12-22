@@ -166,19 +166,25 @@ When installing `BepInExPack` (or preparing launch for a BepInEx game):
 ```text
 decky-thunderstore/
   plugin.json                      # Decky manifest (api_version: 1, flags: ["root"])
-  package.json                     # Metadata & @decky/api declaration
+  package.json                     # Metadata, build/test scripts & @decky/api declaration
   main.py                          # Async Decky Plugin class & RPC endpoints
+  src/                             # Modular frontend sources (01_api.js .. 11_entry.js)
+  scripts/
+    build_frontend.py              # Zero-dependency bundler + JS balance/duplicate validator
   py_modules/
     __init__.py
-    utils.py                       # VDF parser, atomic writes, chown helper, safe zip extract
-    ecosystem.py                   # Thunderstore ecosystem.json loader/cache & AppID matcher
-    steam_library.py               # libraryfolders.vdf + appmanifest_*.acf scanner
+    utils.py                       # VDF/YAML parsers, atomic writes, chown helper, safe zip extract, dir sizes
+    ecosystem.py                   # Thunderstore ecosystem.json loader/cache, AppID & loader pack matcher
+    steam_library.py               # libraryfolders.vdf, appmanifest_*.acf, CompatToolMapping & localconfig.vdf I/O
     r2_store.py                    # r2modman path discovery, profiles, mods.yml CRUD
-    thunderstore.py                # Package index cache, search/sort/page, .r2z code API
-    installer.py                   # Dependency resolution, package unpack & deploy, toggles
-    launcher.py                    # Doorstop v3/v4 shim sync & launch string generator
+    thunderstore.py                # Package index cache (plus cached-only), detail API, search/sort/page, .r2z codes
+    installer.py                   # Parallel downloads, progress callbacks, partial failure, clone/rename, orphans, cache cleanup
+    launcher.py                    # Multi-loader proxy shim sync, Proton check, profile arg detection & launch builder
+    config_editor.py               # Loader-aware config listing & comment-preserving BepInEx .cfg parser/writer
+    logs.py                        # Loader log discovery, tail reader & severity filtering
+  tests/                           # Python unittest suite (utils, launcher, installer, thunderstore, config_editor, logs)
   dist/
-    index.js                       # Zero-bundler ES module targeting window.SP_REACT & window.DFL
+    index.js                       # Built zero-bundler ES module targeting window.SP_REACT & window.DFL
   docs/
     TECHNICAL_OUTLINE.md
   README.md
@@ -189,18 +195,20 @@ decky-thunderstore/
 ## 7. UI Design (QAM + Full-Page Game Mode View)
 
 ### 7.1 Quick Access Menu (Sidebar)
-Kept fast and controller-friendly for in-game/quick switching:
+Kept fast and controller-friendly for in-game/quick switching (uses cached package index so opens stay non-blocking):
 - **Detected / Active Game selector** (lists installed Thunderstore-supported Steam games + currently running/last selected game)
-- **Active Profile dropdown** (instant switch between `r2modman` profiles)
+- **Active Profile dropdown** (instant switch between `r2modman` profiles, optionally auto-syncing Steam launch args) + **New Profile**
+- **One-click Loader Pack install** button when `!loaderReady`, plus **Proton warning** if a Linux native depot is detected
 - **Steam Mode actions:**
-  - **Apply Modded Args to Steam** / **Restore Vanilla Args**
+  - **Apply Modded Args to Steam** / **Remove Modded Args**
   - **Launch Modded** button
-  - **Copy Launch Args** (copies to clipboard / shows modal for manual inspection)
+  - **View / Copy Launch Args**
 - **Quick Open Full Manager** button -> navigates to `/decky-thunder` full-screen view and closes side menu.
 
 ### 7.2 Full-Page Route (`/decky-thunder`)
-Tabbed `DFL.Tabs` view (`Installed Mods`, `Browse Thunderstore`, `Profiles & Codes`, `Settings`):
-1. **Installed Mods:** Name/author filter, status filter (`All`, `Updates Available`, `Enabled Only`, `Disabled Only`), **Update All** + per-mod update buttons, enable/disable toggles, uninstall, List/Grid layout & thumbnail toggle.
-2. **Browse Thunderstore:** Debounced + button search, dynamic **Category** dropdown, package **Filter** (`All`, `Installed`, `Updates Available`, `Pinned`), sort selector (`Most Downloaded`, `Highest Rated`, `Recently Updated`, `Name`), List/Grid view + thumbnail toggle, top/bottom pagination, one-click **Install / Update** resolving dependencies to latest active versions without downgrading existing mods.
-3. **Profiles & Codes:** Create profile, switch profile, **Import from Share Code**, **Export as Share Code** (displays the generated code prominently for sharing), delete profile.
-4. **Settings:** List/Grid default layout & thumbnail toggle, detected `r2modman` data folder display + picker (`Native`, `Flatpak`, `Custom via File Picker`), refresh ecosystem/package caches.
+Live **ProgressBanner** for long-running downloads/imports plus tabbed `DFL.Tabs` view (`Installed Mods`, `Browse Thunderstore`, `Profiles & Codes`, `Logs`, `Settings`):
+1. **Installed Mods:** Loader pack setup & Proton warnings, **Check Updates** + **Update All** + per-mod update buttons, **Details** modal (README, deps, reverse deps, version picker), bulk enable/disable, reverse-dependency-aware uninstall with orphan cleanup, filters, List/Grid layout & thumbnails.
+2. **Browse Thunderstore:** Debounced + button search, dynamic **Category** dropdown, package **Filter** (`All`, `Installed`, `Updates Available`, `Pinned`), sort selector, **Include Deprecated** & NSFW toggles, **Details** modal with version selector, List/Grid view + thumbnails, pagination, parallel-downloaded dependency installs.
+3. **Profiles & Codes:** Create, switch, **clone**, **rename**, and delete profiles (cleans/updates stale Steam launch args), **Import/Export Share Code**, **Import/Export Local `.r2z` Archive**, launch diagnostics & Proton status.
+4. **Logs:** Loader log viewer with log selector, tail size, `All`/`Warnings`/`Errors` filtering, counts & copy tail.
+5. **Settings:** **DeckyThunder version**, List/Grid default layout, thumbnails toggle, **Auto-Sync Steam Launch Args on Profile Switch**, **Advanced: Show Mod Config Editor** (structured BepInEx `.cfg` editor preserving comments + raw editor fallback), **Disk Usage & Clean Unused Cache**, `r2modman` data folder picker (`Native`, `Flatpak`, `Custom via File Picker`), refresh ecosystem/package caches.

@@ -27,17 +27,23 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 ### Full-Screen Game Mode Mod Manager (`/decky-thunder`)
 - **Installed Tab:**
   - Filter by name/author or status (`All`, `Updates Available`, `Enabled Only`, `Disabled Only`).
-  - One-click **Enable All / Disable All** buttons (keeps modloader pack active while toggling plugins) plus **Update All** and per-mod **Update** buttons (preserving enabled/disabled state).
-  - Toggle mods on/off or uninstall them while preserving user config files and ReturnOfModding cache folders.
+  - Fast cache-first loading with background **Check Updates** so opening the QAM never stalls on large catalogs.
+  - One-click **Install Loader Pack** banner when the game's modloader isn't ready yet, plus **Proton / Linux native** build warnings when a Windows proxy DLL loader detects a native Linux depot.
+  - One-click **Enable All / Disable All** buttons (keeps modloader pack active while toggling plugins), **Update All**, and per-mod **Update** buttons (preserving enabled/disabled state, with partial-failure resilience).
+  - **Details** modal showing package README, dependencies, reverse dependents, and a **version picker** to install/switch to older releases.
+  - Reverse-dependency-aware **Uninstall** confirmation with optional cleanup of unused dependencies (preserving user config files and ReturnOfModding cache folders).
 - **Browse Thunderstore Tab:**
-  - Search packages (with Enter or automatic debounced search), sort (`Most Downloaded`, `Highest Rated`, `Recently Updated`, `Name`), filter by game-specific **Categories** and package state (`All`, `Installed`, `Updates Available`, `Pinned`), and toggle NSFW visibility.
-  - Recursive dependency resolution that installs latest active versions of dependencies and never downgrades already-installed higher versions.
+  - Search packages (with Enter or automatic debounced search), sort (`Most Downloaded`, `Highest Rated`, `Recently Updated`, `Name`), filter by game-specific **Categories** and package state (`All`, `Installed`, `Updates Available`, `Pinned`), plus **Include Deprecated** and **NSFW** toggles.
+  - **Details** modal with README and **version selector**, alongside parallel-downloaded recursive dependency resolution that never downgrades already-installed higher versions and reports live **progress** for large installs/imports.
   - **List View** and controller-navigable **Grid View** with **Show/Hide Mod Thumbnails** toggle (persisted across sessions).
 - **Profiles & Codes Tab:**
-  - Create, switch, and delete profiles.
-  - **Import** and **Export** `r2modman` share codes (`.r2z` / `export.r2x` + profile config files via Thunderstore's `#r2modman` legacy profile API).
+  - Create, switch, **clone**, **rename**, and delete profiles (automatically updating or cleaning stale Steam launch options referencing renamed/deleted profiles).
+  - **Import** and **Export** `r2modman` share codes (`.r2z` / `export.r2x` + profile config files via Thunderstore's `#r2modman` legacy profile API) **and local `.r2z` backup archives** (offline / >20 MB).
+- **Logs Tab:**
+  - **Loader Log Viewer:** Finds BepInEx, MelonLoader, UE4SS/Shimloader, Lovely, and ReturnOfModding logs with tail-line limits, `All`/`Warnings`/`Errors` filtering, counts, and copy support.
 - **Settings Tab:**
-  - Switch between Native/Flatpak/Custom `r2modmanPlus-local` folders, set default List/Grid & Thumbnail preferences, and force-refresh Thunderstore caches.
+  - Shows the installed **DeckyThunder version**, switch between Native/Flatpak/Custom `r2modmanPlus-local` folders, toggle **Auto-Sync Steam Launch Args on Profile Switch**, set default List/Grid & Thumbnail preferences, view **Disk Usage & Clean Unused Cache**, and force-refresh Thunderstore caches.
+  - **Advanced — Mod Config Editor:** Hidden behind the **Show Mod Config Editor** toggle (off by default). Parses BepInEx `.cfg` sections, comments, types, acceptable values, and ranges into controller-friendly toggles, dropdowns, and inputs (saving changes while preserving comments) with a raw text editor fallback for `.cfg`/`.ini`/`.toml`/`.json`/`.yml`/`.txt`.
 
 ### Quick Access Menu (QAM) & Steam Launch Integration
 - Switch the active game and profile (or quickly create a **New Profile**) right from the Decky sidebar.
@@ -56,7 +62,7 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 ## Installation
 
 ### Option 1: From GitHub Releases (Recommended)
-1. Download **`DeckyThunder-v0.2.0.zip`** from the [Releases page](https://github.com/wishmaker385/DeckyThunder/releases).
+1. Download **`DeckyThunder-v0.3.0.zip`** from the [Releases page](https://github.com/wishmaker385/DeckyThunder/releases).
 2. In Steam Game Mode, open **Decky -> Settings (gear icon) -> Developer** (enable Developer Mode if needed) and choose **Install Plugin from ZIP** (or paste the release ZIP URL into **Install Plugin from URL**).
 3. Restart Decky Loader or your Steam session if prompted, then open **DeckyThunder** in the Quick Access Menu (`...`).
 
@@ -80,21 +86,39 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 ```text
 decky-thunderstore/
 ├── plugin.json                 # Decky manifest (api_version: 1, flags: ["root"])
-├── package.json                # Plugin package metadata
+├── package.json                # Plugin package metadata & build/test scripts
 ├── main.py                     # Async Decky Plugin entrypoint & RPC methods
+├── src/                        # Modular frontend JS sources (edit here)
+├── scripts/
+│   └── build_frontend.py       # Zero-dependency frontend bundler + JS validator
 ├── dist/
-│   └── index.js                # QAM sidebar + full-screen tabbed UI (/decky-thunder)
+│   └── index.js                # Built QAM sidebar + full-screen tabbed UI (/decky-thunder)
 ├── py_modules/
 │   ├── utils.py                # Safe paths, user chown, atomic writes, HTTP/TLS, YAML & VDF parsers
-│   ├── steam_library.py        # Steam libraryfolders.vdf, appmanifest_*.acf & localconfig.vdf I/O
-│   ├── ecosystem.py            # Thunderstore schema/dev/latest cache & AppID mapping
+│   ├── steam_library.py        # Steam libraryfolders.vdf, appmanifest_*.acf, CompatToolMapping & localconfig.vdf I/O
+│   ├── ecosystem.py            # Thunderstore schema/dev/latest cache, AppID mapping & loader pack lookup
 │   ├── r2_store.py             # r2modmanPlus-local discovery, profiles & mods.yml CRUD
-│   ├── thunderstore.py         # Package index cache, filters, dependency resolver & share codes
-│   ├── installer.py            # Package downloader, multi-loader deployer, Update All & .r2z import/export
-│   └── launcher.py             # Multi-loader proxy shim sync & Steam launch option builder
+│   ├── thunderstore.py         # Package index cache, filters, package details, dependency resolver & share codes
+│   ├── installer.py            # Parallel downloader, multi-loader deployer, clone/rename, orphans, cache cleanup & .r2z
+│   ├── launcher.py             # Multi-loader proxy shim sync, Proton check & Steam launch option builder
+│   ├── config_editor.py        # Loader-aware config discovery & comment-preserving BepInEx .cfg editor
+│   └── logs.py                 # Loader log discovery, tailing & severity filtering
+├── tests/                      # Python unittest suite
 ├── docs/
 │   └── TECHNICAL_OUTLINE.md    # Detailed architecture & compatibility spec
 └── README.md
+```
+
+### Development (Build & Tests)
+
+No Node.js toolchain is required to build or test:
+
+```bash
+# Rebuild and validate dist/index.js from src/*.js
+python3 scripts/build_frontend.py
+
+# Run Python unit tests
+python3 -m unittest discover -s tests -v
 ```
 
 ---

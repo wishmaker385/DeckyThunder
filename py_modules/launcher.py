@@ -295,6 +295,135 @@ def sync_doorstop_shims(
     return sync_loader_shims(game_record, installed_game, r2_store, profile_name, ecosystem=ecosystem)
 
 
+def _is_elf_binary(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def detect_proton_status(
+    game_record: dict,
+    installed_game: Optional[dict],
+    compat_tool: str = "",
+) -> Dict[str, Any]:
+    """Detect whether a Windows-proxy loader game appears to have a Linux native depot instead of Proton."""
+    loader = (game_record.get("packageLoader") or "bepinex").lower()
+    windows_proxy_loaders = {
+        "bepinex",
+        "bepinex-il2cpp",
+        "melonloader",
+        "recursive-melonloader",
+        "shimloader",
+        "lovely",
+        "return-of-modding",
+    }
+    if loader not in windows_proxy_loaders or not installed_game:
+        return {
+            "status": "unknown",
+            "hasWindowsExe": False,
+            "hasLinuxElf": False,
+            "compatTool": compat_tool or "",
+            "message": "",
+        }
+
+    game_dir = resolve_game_install_dir(game_record, installed_game)
+    base_dir = installed_game.get("install_path") or game_dir
+    scan_dirs = [d for d in dict.fromkeys([game_dir, base_dir]) if d and os.path.isdir(d)]
+    if not scan_dirs:
+        return {
+            "status": "unknown",
+            "hasWindowsExe": False,
+            "hasLinuxElf": False,
+            "compatTool": compat_tool or "",
+            "message": "",
+        }
+
+    has_exe = False
+    has_elf = False
+    for sdir in scan_dirs:
+        try:
+            for entry in os.listdir(sdir):
+                low = entry.lower()
+                full = os.path.join(sdir, entry)
+                if not os.path.isfile(full):
+                    continue
+                if low.endswith(".exe"):
+                    has_exe = True
+                elif low.endswith((".x86_64", ".x86")) or (
+                    "." not in entry and os.access(full, os.X_OK) and _is_elf_binary(full)
+                ):
+                    has_elf = True
+        except OSError:
+            continue
+
+    compat_low = (compat_tool or "").lower()
+    is_proton = "proton" in compat_low or "ge-proton" in compat_low
+    is_linux_runtime = "linuxruntime" in compat_low or "sniper" in compat_low or "soldier" in compat_low or "scout" in compat_low
+
+    if has_elf and not has_exe:
+        return {
+            "status": "warning",
+            "hasWindowsExe": False,
+            "hasLinuxElf": True,
+            "compatTool": compat_tool or "",
+            "message": (
+                f"Linux native build detected with no Windows .exe found. The '{loader}' proxy DLL loader "
+                "requires the Windows depot via Proton (Steam -> Properties -> Compatibility -> Force Proton)."
+            ),
+        }
+    if has_elf and is_linux_runtime and not is_proton:
+        return {
+            "status": "warning",
+            "hasWindowsExe": has_exe,
+            "hasLinuxElf": True,
+            "compatTool": compat_tool or "",
+            "message": (
+                f"Steam appears configured to use a Linux runtime ({compat_tool}) instead of Proton. "
+                f"'{loader}' proxy DLL mods require Proton."
+            ),
+        }
+    return {
+        "status": "ok" if (has_exe or is_proton) else "unknown",
+        "hasWindowsExe": has_exe,
+        "hasLinuxElf": has_elf,
+        "compatTool": compat_tool or "",
+        "message": "",
+    }
+
+
+def profile_referenced_in_launch_options(
+    launch_str: str,
+    profile_name: str,
+    profile_dir: Optional[str] = None,
+) -> bool:
+    """Return True if Steam launch_str references profile_name via loader CLI flags."""
+    if not launch_str or not profile_name:
+        return False
+    tokens = _tokenize_launch_options(launch_str)
+    norm_pdir = os.path.normpath(profile_dir).replace("\\", "/").rstrip("/").lower() if profile_dir else ""
+    target_name_low = profile_name.lower()
+
+    for idx, tok in enumerate(tokens):
+        low = tok.lower()
+        val = None
+        if low in KNOWN_VALUE_MOD_FLAGS and idx + 1 < len(tokens):
+            val = tokens[idx + 1]
+        elif any(low.startswith(f + "=") for f in KNOWN_VALUE_MOD_FLAGS):
+            val = tok.split("=", 1)[1]
+        if val is None:
+            continue
+        if low.startswith("--r2profile") and val.strip().lower() == target_name_low:
+            return True
+        norm_val = os.path.normpath(val.replace("Z:", "").replace("z:", "")).replace("\\", "/").lower()
+        if norm_pdir and (norm_val == norm_pdir or norm_val.startswith(norm_pdir + "/")):
+            return True
+        if f"/profiles/{target_name_low}" in norm_val or norm_val.endswith(f"/profiles/{target_name_low}"):
+            return True
+    return False
+
+
 def build_launch_info(
     game_record: dict,
     installed_game: Optional[dict],
@@ -302,6 +431,7 @@ def build_launch_info(
     profile_name: str,
     sync_shims: bool = False,
     ecosystem: Optional[Any] = None,
+    compat_tool: str = "",
 ) -> Dict[str, Any]:
     """Build Steam Launch Options string and diagnostics for the active game/profile."""
     loader = (game_record.get("packageLoader") or "bepinex").lower()
@@ -438,6 +568,10 @@ def build_launch_info(
             f"Game uses '{loader}' loader, which is not yet supported for automated shim/launch injection."
         )
 
+    proton_status = detect_proton_status(game_record, installed_game, compat_tool=compat_tool)
+    if proton_status.get("status") == "warning" and proton_status.get("message"):
+        warnings.append(proton_status["message"])
+
     return {
         "launchOptions": launch_options,
         "mode": mode,
@@ -452,6 +586,7 @@ def build_launch_info(
         "winhttpReady": proxy_ready,
         "gameDir": game_dir,
         "syncedFiles": shim_info["syncedFiles"],
+        "protonStatus": proton_status,
         "warnings": warnings,
     }
 

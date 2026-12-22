@@ -34,6 +34,92 @@ class ThunderstoreClient:
         safe = re.sub(r"[^a-zA-Z0-9._-]", "_", community)
         return os.path.join(self.pkg_cache_dir, f"{safe}.json")
 
+    def get_packages_cached_only(self, community: str) -> Optional[List[dict]]:
+        """Return cached Thunderstore package list without making any network requests."""
+        cached = self._mem_cache.get(community)
+        if cached:
+            return cached[1]
+        cfile = self._cache_file(community)
+        if os.path.isfile(cfile):
+            try:
+                mtime = os.path.getmtime(cfile)
+                with open(cfile, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    self._mem_cache[community] = (mtime, data)
+                    return data
+            except Exception:
+                return None
+        return None
+
+    def get_package_detail(
+        self,
+        community: str,
+        full_name: str,
+        requested_version: Optional[str] = None,
+        installed_version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return full metadata & available version list for a single Thunderstore package."""
+        packages = self.get_packages(community, force_refresh=False)
+        lookup = self.build_lookup(packages)
+        pkg = lookup.get(full_name)
+        if not pkg:
+            raise ValueError(f"Package {full_name} not found in {community}")
+
+        versions_raw = pkg.get("versions") or []
+        versions_sorted = sorted(
+            versions_raw,
+            key=lambda v: parse_semver(v.get("version_number", "0.0.0")),
+            reverse=True,
+        )
+        chosen = self.pick_version(pkg, requested_version) or (versions_sorted[0] if versions_sorted else None)
+        if not chosen:
+            raise ValueError(f"No versions available for {full_name}")
+
+        version_items = [
+            {
+                "version": str(v.get("version_number") or "0.0.0"),
+                "dateCreated": str(v.get("date_created") or ""),
+                "downloads": int(v.get("downloads") or 0),
+                "fileSize": int(v.get("file_size") or 0),
+                "isActive": bool(v.get("is_active", True)),
+                "dependencies": v.get("dependencies") or [],
+            }
+            for v in versions_sorted
+        ]
+
+        total_downloads = sum(int(v.get("downloads") or 0) for v in versions_raw)
+        latest = self.pick_version(pkg, None) or chosen
+        latest_ver = str(latest.get("version_number") or "0.0.0")
+        has_update = bool(
+            installed_version and parse_semver(latest_ver) > parse_semver(installed_version)
+        )
+
+        return {
+            "fullName": pkg.get("full_name") or full_name,
+            "name": pkg.get("name") or full_name,
+            "owner": pkg.get("owner") or "",
+            "packageUrl": pkg.get("package_url") or "",
+            "websiteUrl": chosen.get("website_url") or pkg.get("package_url") or "",
+            "description": chosen.get("description") or "",
+            "icon": chosen.get("icon") or "",
+            "downloads": total_downloads,
+            "rating": int(pkg.get("rating_score") or 0),
+            "isPinned": bool(pkg.get("is_pinned")),
+            "isDeprecated": bool(pkg.get("is_deprecated")),
+            "hasNsfw": bool(pkg.get("has_nsfw_content")),
+            "categories": pkg.get("categories") or [],
+            "dateCreated": str(pkg.get("date_created") or ""),
+            "dateUpdated": str(pkg.get("date_updated") or ""),
+            "selectedVersion": str(chosen.get("version_number") or "0.0.0"),
+            "latestVersion": latest_ver,
+            "dependencies": chosen.get("dependencies") or [],
+            "fileSize": int(chosen.get("file_size") or 0),
+            "installedVersion": installed_version,
+            "hasUpdate": has_update,
+            "versions": version_items,
+        }
+
     def get_packages(self, community: str, force_refresh: bool = False) -> List[dict]:
         """Return full Thunderstore v1 package list for a community."""
         now = time.time()

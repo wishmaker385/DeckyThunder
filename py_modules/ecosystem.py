@@ -131,3 +131,63 @@ class EcosystemRegistry:
                 if str(entry.get("packageId") or "").lower() == fn_low:
                     return entry
         return None
+
+    def find_recommended_loader_pack(
+        self, game_record: dict, packages_lookup: Optional[Dict[str, dict]] = None
+    ) -> Optional[Dict[str, str]]:
+        """Return recommended modloader package {fullName, loader, rootFolder} for game_record."""
+        self.load()
+        loader = (game_record.get("packageLoader") or "bepinex").lower()
+        candidates: List[dict] = []
+        for entry in self._modloader_packages:
+            el = str(entry.get("loader") or "").lower()
+            if el == loader or (loader == "bepinex-il2cpp" and el == "bepinex") or (
+                loader == "recursive-melonloader" and el == "melonloader"
+            ):
+                pkg_id = str(entry.get("packageId") or "").strip()
+                if pkg_id:
+                    candidates.append({
+                        "fullName": pkg_id,
+                        "loader": el or loader,
+                        "rootFolder": str(entry.get("rootFolder") or ""),
+                    })
+
+        if packages_lookup:
+            # Prefer exact package present in this game's Thunderstore index (most downloaded if multiple)
+            matches = [c for c in candidates if c["fullName"] in packages_lookup]
+            if matches:
+                def _dl_score(cand: dict) -> int:
+                    pkg = packages_lookup.get(cand["fullName"]) or {}
+                    return sum(int(v.get("downloads") or 0) for v in (pkg.get("versions") or []))
+                matches.sort(key=_dl_score, reverse=True)
+                best = dict(matches[0])
+                pkg = packages_lookup.get(best["fullName"]) or {}
+                versions = pkg.get("versions") or []
+                if versions:
+                    active = [v for v in versions if v.get("is_active", True)] or versions
+                    best["version"] = str(active[0].get("version_number") or "")
+                return best
+
+            # Heuristic fallback inside the community catalog if schema mapping didn't hit
+            hints = {
+                "bepinex": ("bepinexpack",),
+                "bepinex-il2cpp": ("bepinexpack_il2cpp", "bepinexpack"),
+                "melonloader": ("lavagang-melonloader", "melonloader"),
+                "recursive-melonloader": ("lavagang-melonloader", "melonloader"),
+                "shimloader": ("unreal_shimloader", "shimloader"),
+                "lovely": ("thunderstore-lovely", "lovely"),
+                "return-of-modding": ("hell2modding", "returnofmodding"),
+            }.get(loader, ())
+            for hint in hints:
+                for fn, pkg in packages_lookup.items():
+                    if hint in fn.lower() and not pkg.get("is_deprecated"):
+                        versions = pkg.get("versions") or []
+                        active = [v for v in versions if v.get("is_active", True)] or versions
+                        return {
+                            "fullName": fn,
+                            "loader": loader,
+                            "rootFolder": "",
+                            "version": str(active[0].get("version_number") or "") if active else "",
+                        }
+
+        return candidates[0] if candidates else None

@@ -1,18 +1,21 @@
 """Mod package downloader, deployer, toggler, uninstaller, and .r2z profile importer/exporter."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import json
 import os
 import shutil
 import zipfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .r2_store import R2Store
 from .thunderstore import ThunderstoreClient
 from .utils import (
+    atomic_write_bytes,
     atomic_write_text,
     chown_path,
     chown_tree,
+    dir_size_bytes,
     ensure_dir,
     get_target_user_info,
     http_get_bytes,
@@ -24,6 +27,8 @@ from .utils import (
     yaml_dump,
     yaml_load,
 )
+
+ProgressCallback = Callable[[str, int, int, str, str], None]
 
 META_IGNORE_FILES = {"manifest.json", "readme.md", "icon.png", "changelog.md", "license", "license.txt"}
 CONFIG_EXTENSIONS = (".cfg", ".txt", ".json", ".yml", ".yaml", ".ini", ".toml")
@@ -82,6 +87,107 @@ class ModInstaller:
             safe_extract_zip(zf, cdir)
         chown_tree(cdir)
         return cdir
+
+    def _mod_search_dirs(self, profile_dir: str, full_name: str, loader: str) -> List[str]:
+        ldr = (loader or "bepinex").lower()
+        if ldr in ("melonloader", "recursive-melonloader"):
+            subs = ("Mods", "Plugins")
+        elif ldr == "shimloader":
+            subs = ("shimloader/mod", "shimloader/pak")
+        elif ldr == "lovely":
+            subs = ("mods",)
+        elif ldr == "return-of-modding":
+            subs = ("ReturnOfModding/plugins",)
+        else:
+            subs = ("BepInEx/plugins", "BepInEx/patchers", "BepInEx/monomod")
+        return [safe_join(profile_dir, sub, full_name) for sub in subs]
+
+    def resolve_mod_icon_path(
+        self, internal_name: str, profile_name: str, full_name: str, version: str, loader: str = "bepinex"
+    ) -> Optional[str]:
+        """Locate local cached icon.png across all supported loaders."""
+        profile_dir = self.r2_store.profile_dir(internal_name, profile_name)
+        candidates = [
+            os.path.join(d, "icon.png") for d in self._mod_search_dirs(profile_dir, full_name, loader)
+        ]
+        candidates.append(os.path.join(self.r2_store.package_cache_dir(internal_name, full_name, version), "icon.png"))
+        for path in candidates:
+            if os.path.isfile(path):
+                return path
+        return None
+
+    def read_mod_readme(
+        self, internal_name: str, profile_name: str, full_name: str, version: str, loader: str = "bepinex"
+    ) -> str:
+        """Read README.md from the mod's deployed folder or cache directory if available."""
+        profile_dir = self.r2_store.profile_dir(internal_name, profile_name)
+        search_dirs = [
+            self.r2_store.package_cache_dir(internal_name, full_name, version),
+            *self._mod_search_dirs(profile_dir, full_name, loader),
+        ]
+        for sdir in search_dirs:
+            if not os.path.isdir(sdir):
+                continue
+            try:
+                for entry in os.listdir(sdir):
+                    if entry.lower() in ("readme.md", "readme.txt"):
+                        fpath = os.path.join(sdir, entry)
+                        if os.path.isfile(fpath) and os.path.getsize(fpath) <= 262144:
+                            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                                return f.read()
+            except OSError:
+                continue
+        return ""
+
+    def _prefetch_packages_parallel(
+        self,
+        internal_name: str,
+        items: List[Tuple[dict, dict]],
+        progress_cb: Optional[ProgressCallback] = None,
+        max_workers: int = 4,
+    ) -> Tuple[Dict[Tuple[str, str], str], Dict[Tuple[str, str], str]]:
+        """Download and extract uncached packages concurrently. Returns (cache_dirs, errors)."""
+        cache_dirs: Dict[Tuple[str, str], str] = {}
+        errors: Dict[Tuple[str, str], str] = {}
+        to_download: List[Tuple[Tuple[str, str], dict, dict]] = []
+
+        for pkg, ver in items:
+            full_name = pkg.get("full_name") or f"{pkg.get('owner', '')}-{pkg.get('name', '')}"
+            ver_str = ver.get("version_number") or "0.0.0"
+            key = (full_name, ver_str)
+            cdir = self.r2_store.package_cache_dir(internal_name, full_name, ver_str)
+            if os.path.isdir(cdir) and os.path.isfile(os.path.join(cdir, "manifest.json")):
+                cache_dirs[key] = cdir
+            else:
+                to_download.append((key, pkg, ver))
+
+        if not to_download:
+            return cache_dirs, errors
+
+        total = len(to_download)
+        done = 0
+
+        def _worker(entry: Tuple[Tuple[str, str], dict, dict]) -> Tuple[Tuple[str, str], str]:
+            key, pkg, ver = entry
+            return key, self._ensure_cached_package(internal_name, pkg, ver)
+
+        workers = max(1, min(max_workers, total))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_worker, entry): entry[0] for entry in to_download}
+            for fut in as_completed(futs):
+                key = futs[fut]
+                done += 1
+                try:
+                    k, cdir = fut.result()
+                    cache_dirs[k] = cdir
+                    if progress_cb:
+                        progress_cb("download", done, total, k[0], f"Downloaded {k[0]} v{k[1]} ({done}/{total})")
+                except Exception as exc:
+                    errors[key] = str(exc)
+                    if progress_cb:
+                        progress_cb("download", done, total, key[0], f"Failed {key[0]} v{key[1]}: {exc}")
+
+        return cache_dirs, errors
 
     @staticmethod
     def _copy_tree_collect(src_dir: str, dst_dir: str, profile_dir: str, skip_if_exists: bool = False) -> List[str]:
@@ -651,6 +757,8 @@ class ModInstaller:
         specs: List[Tuple[str, Optional[str]]],
         enabled_overrides: Optional[Dict[str, bool]] = None,
         exact_versions: bool = False,
+        continue_on_error: bool = False,
+        progress_cb: Optional[ProgressCallback] = None,
     ) -> Dict[str, Any]:
         """Install one or more Thunderstore packages + dependencies into profile_name."""
         community = game_record["label"]
@@ -667,6 +775,9 @@ class ModInstaller:
                 mv = m.get("versionNumber") or {}
                 installed_versions[mname] = f"{mv.get('major', 0)}.{mv.get('minor', 0)}.{mv.get('patch', 0)}"
 
+        if progress_cb:
+            progress_cb("resolve", 0, max(1, len(specs)), "", "Resolving dependencies...")
+
         resolved, missing = self.ts_client.resolve_dependencies(
             community,
             specs,
@@ -675,54 +786,97 @@ class ModInstaller:
         )
         explicit_names = {s[0] for s in specs}
 
-        installed_now: List[str] = []
+        to_install: List[Tuple[dict, dict]] = []
         for pkg, ver in resolved:
             full_name = pkg.get("full_name") or f"{pkg.get('owner', '')}-{pkg.get('name', '')}"
             ver_str = ver.get("version_number") or "0.0.0"
-
             explicit_req = full_name in explicit_names
             if full_name in by_name and not explicit_req:
                 existing_ver = installed_versions.get(full_name, "0.0.0")
-                # Never downgrade or redundantly reinstall an already-present dependency.
                 if parse_semver(existing_ver) >= parse_semver(ver_str):
                     continue
+            to_install.append((pkg, ver))
 
-            cache_dir = self._ensure_cached_package(internal_name, pkg, ver)
-            if full_name in enabled_overrides:
-                want_enabled = enabled_overrides[full_name]
-            elif full_name in by_name:
-                want_enabled = bool(current_mods[by_name[full_name]].get("enabled", True))
-            else:
-                want_enabled = True
+        cache_dirs, dl_errors = self._prefetch_packages_parallel(
+            internal_name, to_install, progress_cb=progress_cb
+        )
 
-            # Remove previous version files cleanly before upgrading/reinstalling
-            if full_name in by_name:
-                self._remove_mod_files(profile_dir, full_name, game_record=game_record)
+        installed_now: List[str] = []
+        failed: List[Dict[str, str]] = []
+        total = len(to_install)
 
-            self._deploy_from_cache(cache_dir, profile_dir, full_name, game_record, enabled=want_enabled)
-            new_entry = self.r2_store.build_manifest_v2(pkg, ver, enabled=want_enabled)
+        for idx, (pkg, ver) in enumerate(to_install, start=1):
+            full_name = pkg.get("full_name") or f"{pkg.get('owner', '')}-{pkg.get('name', '')}"
+            ver_str = ver.get("version_number") or "0.0.0"
+            key = (full_name, ver_str)
 
-            if full_name in by_name:
-                current_mods[by_name[full_name]] = new_entry
-            else:
-                by_name[full_name] = len(current_mods)
-                current_mods.append(new_entry)
-            installed_versions[full_name] = ver_str
-            installed_now.append(f"{full_name}-{ver_str}")
+            if key in dl_errors:
+                err_msg = dl_errors[key]
+                if not continue_on_error:
+                    raise RuntimeError(f"Failed downloading {full_name}-{ver_str}: {err_msg}")
+                failed.append({"name": f"{full_name}-{ver_str}", "error": err_msg})
+                continue
+
+            cache_dir = cache_dirs.get(key)
+            if not cache_dir:
+                err_msg = "Package cache directory missing after download"
+                if not continue_on_error:
+                    raise RuntimeError(f"{full_name}-{ver_str}: {err_msg}")
+                failed.append({"name": f"{full_name}-{ver_str}", "error": err_msg})
+                continue
+
+            if progress_cb:
+                progress_cb("deploy", idx, total, full_name, f"Installing {full_name} v{ver_str} ({idx}/{total})")
+
+            try:
+                if full_name in enabled_overrides:
+                    want_enabled = enabled_overrides[full_name]
+                elif full_name in by_name:
+                    want_enabled = bool(current_mods[by_name[full_name]].get("enabled", True))
+                else:
+                    want_enabled = True
+
+                # Remove previous version files cleanly before upgrading/reinstalling
+                if full_name in by_name:
+                    self._remove_mod_files(profile_dir, full_name, game_record=game_record)
+
+                self._deploy_from_cache(cache_dir, profile_dir, full_name, game_record, enabled=want_enabled)
+                new_entry = self.r2_store.build_manifest_v2(pkg, ver, enabled=want_enabled)
+
+                if full_name in by_name:
+                    current_mods[by_name[full_name]] = new_entry
+                else:
+                    by_name[full_name] = len(current_mods)
+                    current_mods.append(new_entry)
+                installed_versions[full_name] = ver_str
+                installed_now.append(f"{full_name}-{ver_str}")
+            except Exception as exc:
+                if not continue_on_error:
+                    raise
+                failed.append({"name": f"{full_name}-{ver_str}", "error": str(exc)})
 
         self.r2_store.write_mods(internal_name, profile_name, current_mods)
+        if progress_cb:
+            progress_cb("done", total, total, "", f"Installed {len(installed_now)} package(s)")
         return {
             "installed": installed_now,
             "missing": missing,
+            "failed": failed,
             "totalMods": len(current_mods),
         }
 
-    def update_all_mods(self, game_record: dict, profile_name: str) -> Dict[str, Any]:
+    def update_all_mods(
+        self,
+        game_record: dict,
+        profile_name: str,
+        force_refresh: bool = False,
+        progress_cb: Optional[ProgressCallback] = None,
+    ) -> Dict[str, Any]:
         """Update all installed mods in profile_name that have newer active versions on Thunderstore."""
         community = game_record["label"]
         internal_name = game_record["internalFolderName"]
         current_mods = self.r2_store.read_mods(internal_name, profile_name)
-        packages = self.ts_client.get_packages(community, force_refresh=True)
+        packages = self.ts_client.get_packages(community, force_refresh=force_refresh)
         lookup = self.ts_client.build_lookup(packages)
 
         to_update: List[Tuple[str, Optional[str]]] = []
@@ -742,7 +896,7 @@ class ModInstaller:
                 enabled_overrides[name] = bool(m.get("enabled", True))
 
         if not to_update:
-            return {"installed": [], "missing": [], "totalMods": len(current_mods), "updatedCount": 0}
+            return {"installed": [], "missing": [], "failed": [], "totalMods": len(current_mods), "updatedCount": 0}
 
         res = self.install_mods(
             game_record,
@@ -750,8 +904,10 @@ class ModInstaller:
             to_update,
             enabled_overrides=enabled_overrides,
             exact_versions=False,
+            continue_on_error=True,
+            progress_cb=progress_cb,
         )
-        res["updatedCount"] = len(to_update)
+        res["updatedCount"] = len(res["installed"])
         return res
 
     def _remove_mod_files(self, profile_dir: str, full_name: str, game_record: Optional[dict] = None) -> None:
@@ -900,25 +1056,120 @@ class ModInstaller:
             "totalMods": len(mods),
         }
 
-    def uninstall_mod(self, game_record: dict, profile_name: str, full_name: str) -> Dict[str, Any]:
+    def get_uninstall_impact(self, game_record: dict, profile_name: str, full_name: str) -> Dict[str, Any]:
+        """Compute reverse dependents and removable orphan dependencies if full_name is uninstalled."""
         internal_name = game_record["internalFolderName"]
-        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        loader = self._get_loader(game_record)
         mods = self.r2_store.read_mods(internal_name, profile_name)
-        new_mods = [m for m in mods if m.get("name") != full_name]
-        self._remove_mod_files(profile_dir, full_name, game_record=game_record)
-        self.r2_store.write_mods(internal_name, profile_name, new_mods)
-        return {"ok": True, "removed": full_name, "totalMods": len(new_mods)}
+        by_name = {m.get("name"): m for m in mods if m.get("name")}
+        if full_name not in by_name:
+            return {"dependents": [], "removableOrphans": []}
 
-    def import_profile_code(
+        # Build dependency map (pkg -> set of direct dependency package names)
+        deps_of: Dict[str, set] = {}
+        for name, m in by_name.items():
+            dset = set()
+            for dep in m.get("dependencies") or []:
+                dn, _ = parse_package_string(dep)
+                if dn:
+                    dset.add(dn)
+            deps_of[name] = dset
+
+        dependents = sorted(
+            name for name, dset in deps_of.items() if name != full_name and full_name in dset
+        )
+
+        # Iteratively find installed dependencies of full_name that no remaining mod depends on
+        remaining = {n for n in by_name if n != full_name}
+        orphans: List[str] = []
+        candidate_queue = list(deps_of.get(full_name) or [])
+        checked = set()
+        while candidate_queue:
+            cand = candidate_queue.pop(0)
+            if cand in checked or cand not in remaining:
+                continue
+            checked.add(cand)
+            if self._is_loader_pack_name(cand, loader):
+                continue
+            still_needed = any(cand in deps_of.get(other, set()) for other in remaining if other != cand)
+            if not still_needed:
+                orphans.append(cand)
+                remaining.remove(cand)
+                for sub_dep in deps_of.get(cand) or []:
+                    if sub_dep in remaining:
+                        candidate_queue.append(sub_dep)
+
+        return {
+            "dependents": dependents,
+            "removableOrphans": orphans,
+        }
+
+    def uninstall_mod(
         self,
         game_record: dict,
-        code: str,
-        target_profile_name: Optional[str] = None,
+        profile_name: str,
+        full_name: str,
+        remove_orphans: bool = False,
     ) -> Dict[str, Any]:
-        """Download an r2modman share code, create/update profile, install mods, and apply configs."""
-        zip_bytes = self.ts_client.download_profile_code(code)
         internal_name = game_record["internalFolderName"]
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        to_remove = [full_name]
+        if remove_orphans:
+            impact = self.get_uninstall_impact(game_record, profile_name, full_name)
+            to_remove.extend(impact["removableOrphans"])
 
+        remove_set = set(to_remove)
+        mods = self.r2_store.read_mods(internal_name, profile_name)
+        new_mods = [m for m in mods if m.get("name") not in remove_set]
+        for name in to_remove:
+            self._remove_mod_files(profile_dir, name, game_record=game_record)
+        self.r2_store.write_mods(internal_name, profile_name, new_mods)
+        return {
+            "ok": True,
+            "removed": full_name,
+            "removedAll": to_remove,
+            "totalMods": len(new_mods),
+        }
+
+    def clone_profile(self, game_record: dict, source_profile: str, new_profile: str) -> Dict[str, Any]:
+        """Duplicate an existing profile directory into a new profile name."""
+        internal_name = game_record["internalFolderName"]
+        src_name = sanitize_profile_name(source_profile)
+        dst_name = sanitize_profile_name(new_profile)
+        src_dir = self.r2_store.profile_dir(internal_name, src_name)
+        dst_dir = self.r2_store.profile_dir(internal_name, dst_name)
+        if not os.path.isdir(src_dir):
+            raise ValueError(f"Source profile not found: {src_name}")
+        if os.path.exists(dst_dir):
+            raise ValueError(f"Profile already exists: {dst_name}")
+        shutil.copytree(src_dir, dst_dir)
+        chown_tree(dst_dir)
+        return {"ok": True, "profileName": dst_name}
+
+    def rename_profile(self, game_record: dict, old_profile: str, new_profile: str) -> Dict[str, Any]:
+        """Rename a non-Default profile directory."""
+        internal_name = game_record["internalFolderName"]
+        old_name = sanitize_profile_name(old_profile)
+        new_name = sanitize_profile_name(new_profile)
+        if old_name == "Default":
+            raise ValueError("Cannot rename the Default profile")
+        old_dir = self.r2_store.profile_dir(internal_name, old_name)
+        new_dir = self.r2_store.profile_dir(internal_name, new_name)
+        if not os.path.isdir(old_dir):
+            raise ValueError(f"Profile not found: {old_name}")
+        if os.path.exists(new_dir):
+            raise ValueError(f"Profile already exists: {new_name}")
+        os.rename(old_dir, new_dir)
+        return {"ok": True, "oldName": old_name, "profileName": new_name}
+
+    def _apply_r2z_bytes(
+        self,
+        game_record: dict,
+        zip_bytes: bytes,
+        target_profile_name: Optional[str] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+    ) -> Dict[str, Any]:
+        internal_name = game_record["internalFolderName"]
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
             names = zf.namelist()
             if "export.r2x" not in names:
@@ -946,6 +1197,8 @@ class ModInstaller:
                 specs,
                 enabled_overrides=enabled_overrides,
                 exact_versions=True,
+                continue_on_error=True,
+                progress_cb=progress_cb,
             )
 
             # Extract exported configs cleanly without clobbering mods.yml / export.r2x
@@ -961,8 +1214,6 @@ class ModInstaller:
                     dest = safe_join(profile_dir, rel)
                 ensure_dir(os.path.dirname(dest), uid, gid)
                 with zf.open(info, "r") as src:
-                    from .utils import atomic_write_bytes
-
                     atomic_write_bytes(dest, src.read(), uid=uid, gid=gid)
                 configs_written += 1
 
@@ -970,11 +1221,12 @@ class ModInstaller:
             "profileName": chosen_name,
             "installed": install_res["installed"],
             "missing": install_res["missing"],
+            "failed": install_res["failed"],
             "configsWritten": configs_written,
         }
 
-    def export_profile_code(self, game_record: dict, profile_name: str) -> Dict[str, Any]:
-        """Build an r2modman-compatible .r2z payload and upload it to Thunderstore."""
+    def _build_r2z_bytes(self, game_record: dict, profile_name: str) -> Tuple[bytes, int, int]:
+        """Build an r2modman-compatible .r2z archive. Returns (zip_bytes, mod_count, config_count)."""
         internal_name = game_record["internalFolderName"]
         profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
         mods = self.r2_store.read_mods(internal_name, profile_name)
@@ -1012,31 +1264,29 @@ class ModInstaller:
                         zf.write(fpath, arcname)
                         files_included += 1
 
-            # Include other top-level/profile config files outside loader runtime folders
+            # Include other loader config dirs while strictly pruning mod/runtime asset directories
             for root, dirs, files in os.walk(profile_dir):
                 rel_root = os.path.relpath(root, profile_dir).replace("\\", "/")
-                # Prune loader binary/runtime folders while preserving config dirs
                 pruned = []
                 for d in dirs:
-                    if d in ("dotnet", "_state", "MelonLoader", "UE4SS"):
+                    if d in ("dotnet", "_state", "MelonLoader", "UE4SS", "unhollowed"):
                         continue
                     if rel_root == "." and d in ("Mods", "Plugins", "UserLibs"):
                         continue
-                    if rel_root == "BepInEx" and d in ("config", "core"):
+                    if rel_root == "BepInEx" and d in ("config", "core", "cache", "plugins", "patchers", "monomod"):
                         continue
                     if rel_root == "shimloader" and d in ("mod", "pak", "overlay"):
                         continue
-                    if rel_root == "ReturnOfModding" and d in ("plugins", "ReturnOfModding"):
+                    if rel_root == "ReturnOfModding" and d in ("plugins", "ReturnOfModding", "plugins_data"):
+                        continue
+                    if rel_root == "mods" and d.lower() == "lovely":
                         continue
                     pruned.append(d)
                 dirs[:] = pruned
 
                 for fn in files:
                     low = fn.lower()
-                    if low == "mods.yml" or (
-                        low == "manifest.json"
-                        and (rel_root.startswith("BepInEx/plugins/") or rel_root.startswith("mods/"))
-                    ):
+                    if low in ("mods.yml", "manifest.json", "readme.md", "changelog.md", "license.txt", ".lovelyignore"):
                         continue
                     if low.endswith(CONFIG_EXTENSIONS):
                         fpath = os.path.join(root, fn)
@@ -1044,11 +1294,151 @@ class ModInstaller:
                         zf.write(fpath, arcname)
                         files_included += 1
 
-        zip_bytes = buf.getvalue()
+        return buf.getvalue(), len(export_mods), files_included
+
+    def import_profile_code(
+        self,
+        game_record: dict,
+        code: str,
+        target_profile_name: Optional[str] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+    ) -> Dict[str, Any]:
+        """Download an r2modman share code, create/update profile, install mods, and apply configs."""
+        zip_bytes = self.ts_client.download_profile_code(code)
+        return self._apply_r2z_bytes(
+            game_record, zip_bytes, target_profile_name=target_profile_name, progress_cb=progress_cb
+        )
+
+    def import_profile_from_file(
+        self,
+        game_record: dict,
+        file_path: str,
+        target_profile_name: Optional[str] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+    ) -> Dict[str, Any]:
+        """Import a local .r2z profile archive from disk."""
+        path = os.path.abspath(os.path.expanduser(file_path or ""))
+        if not os.path.isfile(path):
+            raise ValueError(f"Profile archive not found: {path}")
+        with open(path, "rb") as f:
+            zip_bytes = f.read()
+        return self._apply_r2z_bytes(
+            game_record, zip_bytes, target_profile_name=target_profile_name, progress_cb=progress_cb
+        )
+
+    def export_profile_code(self, game_record: dict, profile_name: str) -> Dict[str, Any]:
+        """Build an r2modman-compatible .r2z payload and upload it to Thunderstore."""
+        zip_bytes, mod_count, config_count = self._build_r2z_bytes(game_record, profile_name)
         key = self.ts_client.upload_profile_code(zip_bytes)
         return {
             "code": key,
-            "modCount": len(export_mods),
-            "configCount": files_included,
+            "modCount": mod_count,
+            "configCount": config_count,
             "sizeBytes": len(zip_bytes),
+        }
+
+    def export_profile_to_file(
+        self, game_record: dict, profile_name: str, dest_dir: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Write an r2modman-compatible .r2z archive locally to disk."""
+        zip_bytes, mod_count, config_count = self._build_r2z_bytes(game_record, profile_name)
+        out_dir = os.path.abspath(os.path.expanduser(dest_dir)) if dest_dir else os.path.join(self.r2_store.data_dir, "exports")
+        ensure_dir(out_dir)
+        safe_game = sanitize_profile_name(game_record["internalFolderName"])
+        safe_prof = sanitize_profile_name(profile_name)
+        filename = f"{safe_game}-{safe_prof}.r2z"
+        dest_path = safe_join(out_dir, filename)
+        atomic_write_bytes(dest_path, zip_bytes)
+        return {
+            "filePath": dest_path,
+            "modCount": mod_count,
+            "configCount": config_count,
+            "sizeBytes": len(zip_bytes),
+        }
+
+    def _referenced_cache_keys(self, internal_name: str) -> set:
+        """Return set of (full_name, version_str) referenced across all profiles for internal_name."""
+        used = set()
+        for prof in self.r2_store.list_profiles(internal_name):
+            for m in self.r2_store.read_mods(internal_name, prof):
+                name = m.get("name")
+                ver = m.get("versionNumber") or {}
+                if name:
+                    ver_str = f"{ver.get('major', 0)}.{ver.get('minor', 0)}.{ver.get('patch', 0)}"
+                    used.add((str(name), ver_str))
+        return used
+
+    def get_storage_stats(self, game_record: dict) -> Dict[str, Any]:
+        """Compute disk usage across profiles and package cache, including unused cached versions."""
+        internal_name = game_record["internalFolderName"]
+        cache_root = self.r2_store.cache_dir(internal_name)
+        used_keys = self._referenced_cache_keys(internal_name)
+
+        profiles_info: List[Dict[str, Any]] = []
+        total_profile_bytes = 0
+        for prof in self.r2_store.list_profiles(internal_name):
+            pdir = self.r2_store.profile_dir(internal_name, prof)
+            sz = dir_size_bytes(pdir)
+            total_profile_bytes += sz
+            profiles_info.append({"name": prof, "sizeBytes": sz})
+
+        total_cache_bytes = 0
+        unused_bytes = 0
+        unused_count = 0
+        if os.path.isdir(cache_root):
+            for pkg_name in os.listdir(cache_root):
+                pkg_dir = os.path.join(cache_root, pkg_name)
+                if not os.path.isdir(pkg_dir):
+                    continue
+                for ver_name in os.listdir(pkg_dir):
+                    ver_dir = os.path.join(pkg_dir, ver_name)
+                    if not os.path.isdir(ver_dir):
+                        continue
+                    sz = dir_size_bytes(ver_dir)
+                    total_cache_bytes += sz
+                    if (pkg_name, ver_name) not in used_keys:
+                        unused_bytes += sz
+                        unused_count += 1
+
+        return {
+            "internalFolderName": internal_name,
+            "cacheDir": cache_root,
+            "totalCacheBytes": total_cache_bytes,
+            "unusedCacheBytes": unused_bytes,
+            "unusedCacheCount": unused_count,
+            "totalProfileBytes": total_profile_bytes,
+            "profiles": profiles_info,
+        }
+
+    def clean_unused_cache(self, game_record: dict) -> Dict[str, Any]:
+        """Delete cached package versions not referenced by any profile's mods.yml."""
+        internal_name = game_record["internalFolderName"]
+        cache_root = self.r2_store.cache_dir(internal_name)
+        used_keys = self._referenced_cache_keys(internal_name)
+
+        removed_count = 0
+        reclaimed_bytes = 0
+        if os.path.isdir(cache_root):
+            for pkg_name in os.listdir(cache_root):
+                pkg_dir = os.path.join(cache_root, pkg_name)
+                if not os.path.isdir(pkg_dir):
+                    continue
+                for ver_name in os.listdir(pkg_dir):
+                    ver_dir = os.path.join(pkg_dir, ver_name)
+                    if not os.path.isdir(ver_dir):
+                        continue
+                    if (pkg_name, ver_name) not in used_keys:
+                        reclaimed_bytes += dir_size_bytes(ver_dir)
+                        shutil.rmtree(ver_dir, ignore_errors=True)
+                        removed_count += 1
+                try:
+                    if not os.listdir(pkg_dir):
+                        os.rmdir(pkg_dir)
+                except OSError:
+                    pass
+
+        return {
+            "ok": True,
+            "removedCount": removed_count,
+            "reclaimedBytes": reclaimed_bytes,
         }

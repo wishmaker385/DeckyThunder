@@ -1,3 +1,6 @@
+// Built from src/*.js by scripts/build_frontend.py — edit src/ instead of dist/index.js.
+
+// --- 01_api.js ---
 const React = window.SP_REACT;
 const manifest = { name: "DeckyThunder" };
 const API_VERSION = 2;
@@ -27,17 +30,32 @@ const FULL_ROUTE = "/decky-thunder";
 const getBootstrap = callable("get_bootstrap");
 const setLastCommunity = callable("set_last_community");
 const getGameState = callable("get_game_state");
+const checkGameUpdates = callable("check_game_updates");
+const getOperationProgress = callable("get_operation_progress");
 const selectProfile = callable("select_profile");
 const createProfile = callable("create_profile");
+const cloneProfile = callable("clone_profile");
+const renameProfile = callable("rename_profile");
 const deleteProfile = callable("delete_profile");
 const browseMods = callable("browse_mods");
+const getModDetails = callable("get_mod_details");
 const installMod = callable("install_mod");
 const updateAllMods = callable("update_all_mods");
 const toggleMod = callable("toggle_mod");
 const setAllModsEnabled = callable("set_all_mods_enabled");
+const getUninstallImpact = callable("get_uninstall_impact");
 const uninstallMod = callable("uninstall_mod");
 const importProfileCode = callable("import_profile_code");
+const importProfileFile = callable("import_profile_file");
 const exportProfileCode = callable("export_profile_code");
+const exportProfileFile = callable("export_profile_file");
+const listConfigFiles = callable("list_config_files");
+const readConfigFile = callable("read_config_file");
+const saveConfigFile = callable("save_config_file");
+const listLoaderLogs = callable("list_loader_logs");
+const readLoaderLog = callable("read_loader_log");
+const getStorageStats = callable("get_storage_stats");
+const cleanUnusedCache = callable("clean_unused_cache");
 const prepareLaunch = callable("prepare_launch");
 const applySteamLaunch = callable("apply_steam_launch");
 const restoreSteamLaunch = callable("restore_steam_launch");
@@ -71,8 +89,8 @@ button.DialogButton.dt-btn-auto,
 .dt-btn-auto {
   width: auto !important;
   flex: 0 0 auto !important;
-  padding-left: 18px !important;
-  padding-right: 18px !important;
+  padding-left: 16px !important;
+  padding-right: 16px !important;
 }
 .dt-search-wrap {
   flex: 1 1 0% !important;
@@ -94,8 +112,119 @@ button.DialogButton.dt-btn-auto,
   min-height: 0 !important;
   overflow: hidden !important;
 }
+.dt-warning-banner {
+  background: rgba(232, 185, 58, 0.14);
+  border: 1px solid rgba(232, 185, 58, 0.45);
+  color: #f5d370;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.dt-info-banner {
+  background: rgba(102, 192, 244, 0.12);
+  border: 1px solid rgba(102, 192, 244, 0.4);
+  color: #9bd4f7;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.dt-progress-bar {
+  background: rgba(26, 159, 255, 0.16);
+  border-bottom: 1px solid rgba(102, 192, 244, 0.35);
+  padding: 6px 2.8vw;
+  font-size: 12px;
+  color: #bfe4ff;
+  flex-shrink: 0;
+}
+.dt-progress-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  margin-top: 4px;
+  overflow: hidden;
+}
+.dt-progress-fill {
+  height: 100%;
+  background: #66c0f4;
+  transition: width 0.2s ease;
+}
+.dt-pre-box {
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 12px;
+  font-family: monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
 `;
 
+function getCurrentSteamLaunchOptions(appid) {
+  try {
+    const details = window.appDetailsStore?.GetAppDetails?.(Number(appid));
+    return details?.strLaunchOptions || "";
+  } catch {
+    return "";
+  }
+}
+
+function setSteamLaunchOptions(appid, launchOptions) {
+  for (const ctx of [window, window.opener]) {
+    try {
+      if (typeof ctx?.SteamClient?.Apps?.SetAppLaunchOptions === "function") {
+        const res = ctx.SteamClient.Apps.SetAppLaunchOptions(Number(appid), launchOptions);
+        if (res && typeof res.catch === "function") {
+          res.catch((err) => console.warn("DeckyThunder SetAppLaunchOptions rejected:", err));
+        }
+        return true;
+      }
+    } catch (e) {
+      console.warn("DeckyThunder SetAppLaunchOptions fallback:", e);
+    }
+  }
+  return false;
+}
+
+function launchSteamGame(appid) {
+  for (const ctx of [window, window.opener]) {
+    try {
+      if (typeof ctx?.SteamClient?.Apps?.RunGame === "function") {
+        const res = ctx.SteamClient.Apps.RunGame(String(appid), "", -1, 100);
+        if (res && typeof res.catch === "function") {
+          res.catch((err) => console.warn("DeckyThunder RunGame rejected:", err));
+        }
+        return true;
+      }
+    } catch (e) {
+      console.warn("DeckyThunder RunGame fallback:", e);
+    }
+  }
+  for (const ctx of [window, window.opener]) {
+    try {
+      if (typeof ctx?.SteamClient?.URL?.ExecuteSteamURL === "function") {
+        const res = ctx.SteamClient.URL.ExecuteSteamURL(`steam://rungameid/${appid}`);
+        if (res && typeof res.catch === "function") {
+          res.catch((err) => console.warn("DeckyThunder ExecuteSteamURL rejected:", err));
+        }
+        return true;
+      }
+    } catch (e) {
+      console.warn("DeckyThunder ExecuteSteamURL fallback:", e);
+    }
+  }
+  window.DFL?.Navigation?.Navigate?.(`/library/app/${appid}`);
+  return false;
+}
+
+// --- 02_utils.js ---
 function toast(title, body = "") {
   try {
     toaster.toast({ title, body });
@@ -129,67 +258,9 @@ async function copyText(text) {
   }
 }
 
-function getCurrentSteamLaunchOptions(appid) {
-  try {
-    const details = window.appDetailsStore?.GetAppDetails?.(Number(appid));
-    return details?.strLaunchOptions || "";
-  } catch {
-    return "";
-  }
-}
-
-function setSteamLaunchOptions(appid, launchOptions) {
-  for (const ctx of [window, window.opener]) {
-    try {
-      if (typeof ctx?.SteamClient?.Apps?.SetAppLaunchOptions === "function") {
-        // Must call as a method on SteamClient.Apps so CefV8 receives the `this` object!
-        const res = ctx.SteamClient.Apps.SetAppLaunchOptions(Number(appid), launchOptions);
-        if (res && typeof res.catch === "function") {
-          res.catch((err) => console.warn("DeckyThunder SetAppLaunchOptions rejected:", err));
-        }
-        return true;
-      }
-    } catch (e) {
-      console.warn("DeckyThunder SetAppLaunchOptions fallback:", e);
-    }
-  }
-  return false;
-}
-
-function launchSteamGame(appid) {
-  for (const ctx of [window, window.opener]) {
-    try {
-      if (typeof ctx?.SteamClient?.Apps?.RunGame === "function") {
-        // Must call directly on SteamClient.Apps (`this` binding required by CefV8)!
-        const res = ctx.SteamClient.Apps.RunGame(String(appid), "", -1, 100);
-        if (res && typeof res.catch === "function") {
-          res.catch((err) => console.warn("DeckyThunder RunGame rejected:", err));
-        }
-        return true;
-      }
-    } catch (e) {
-      console.warn("DeckyThunder RunGame fallback:", e);
-    }
-  }
-  for (const ctx of [window, window.opener]) {
-    try {
-      if (typeof ctx?.SteamClient?.URL?.ExecuteSteamURL === "function") {
-        const res = ctx.SteamClient.URL.ExecuteSteamURL(`steam://rungameid/${appid}`);
-        if (res && typeof res.catch === "function") {
-          res.catch((err) => console.warn("DeckyThunder ExecuteSteamURL rejected:", err));
-        }
-        return true;
-      }
-    } catch (e) {
-      console.warn("DeckyThunder ExecuteSteamURL fallback:", e);
-    }
-  }
-  window.DFL?.Navigation?.Navigate?.(`/library/app/${appid}`);
-  return false;
-}
-
 function formatBytes(bytes) {
   if (!bytes) return "0 B";
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${bytes} B`;
@@ -199,6 +270,28 @@ function formatDownloads(n) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n || 0);
+}
+
+function formatDate(isoStr) {
+  if (!isoStr) return "";
+  try {
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return isoStr.slice(0, 10);
+    return d.toISOString().slice(0, 10);
+  } catch {
+    return String(isoStr).slice(0, 10);
+  }
+}
+
+function formatBatchSummary(prefix, res) {
+  const parts = [prefix];
+  if (res?.missing?.length) {
+    parts.push(`Missing: ${res.missing.slice(0, 3).join(", ")}${res.missing.length > 3 ? ` (+${res.missing.length - 3})` : ""}`);
+  }
+  if (res?.failed?.length) {
+    parts.push(`Failed (${res.failed.length}): ${res.failed.slice(0, 2).map((f) => f.name).join(", ")}`);
+  }
+  return parts.join(" | ");
 }
 
 function ThunderIcon() {
@@ -218,6 +311,30 @@ function ThunderIcon() {
   );
 }
 
+function isModdedLaunchString(opts) {
+  if (!opts || typeof opts !== "string") return false;
+  return (
+    opts.includes("--r2profile") ||
+    opts.includes("--doorstop-") ||
+    opts.includes("--melonloader.basedir") ||
+    opts.includes("--rom_modding_root_folder") ||
+    opts.includes("--pak-dir") ||
+    opts.includes("--mod-dir") ||
+    opts.includes("linux_wrapper.sh")
+  );
+}
+
+async function applyModdedArgsToSteam(community, profileName, appid) {
+  const currentOpts = getCurrentSteamLaunchOptions(appid) || null;
+  const prep = await applySteamLaunch(community, profileName, currentOpts);
+  if (!prep || !prep.ok) {
+    throw new Error(prep?.error || "Failed to apply launch options");
+  }
+  setSteamLaunchOptions(appid, prep.launchOptions);
+  return prep;
+}
+
+// --- 03_components.js ---
 function ModThumbnail({ src, alt, size = 48 }) {
   const [failed, setFailed] = React.useState(false);
   React.useEffect(() => {
@@ -275,10 +392,7 @@ function TextInputModal({
   const [val, setVal] = React.useState(defaultValue);
   return h(
     window.DFL.ModalRoot,
-    {
-      onCancel: closeModal,
-      closeModal,
-    },
+    { onCancel: closeModal, closeModal },
     h("div", { style: { fontSize: "18px", fontWeight: 700, marginBottom: "8px" } }, title),
     description &&
       h(
@@ -323,23 +437,7 @@ function CodeDisplayModal({ title, subtitle, value, warnings = [], closeModal })
     h("div", { style: { fontSize: "18px", fontWeight: 700, marginBottom: "6px" } }, title),
     subtitle &&
       h("div", { style: { fontSize: "13px", opacity: 0.8, marginBottom: "10px" } }, subtitle),
-    h(
-      "pre",
-      {
-        style: {
-          background: "rgba(0,0,0,0.45)",
-          border: "1px solid rgba(255,255,255,0.16)",
-          borderRadius: "6px",
-          padding: "10px",
-          fontSize: "12px",
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-all",
-          userSelect: "text",
-          marginBottom: "10px",
-        },
-      },
-      value
-    ),
+    h("pre", { className: "dt-pre-box", style: { maxHeight: "220px", marginBottom: "10px" } }, value),
     warnings.length > 0 &&
       h(
         "div",
@@ -370,12 +468,245 @@ function CodeDisplayModal({ title, subtitle, value, warnings = [], closeModal })
   );
 }
 
+function ModDetailsModal({ community, profile, fullName, onInstallVersion, closeModal }) {
+  const DFL = window.DFL;
+  const [detail, setDetail] = React.useState(null);
+  const [selectedVer, setSelectedVer] = React.useState("");
+  const [loading, setLoading] = React.useState(true);
+  const [err, setErr] = React.useState("");
+  const [installing, setInstalling] = React.useState(false);
+
+  const loadDetail = React.useCallback(
+    async (ver = null) => {
+      setLoading(true);
+      setErr("");
+      try {
+        const res = await getModDetails(community, profile, fullName, ver);
+        if (!res || !res.ok) throw new Error(res?.error || "Failed to load details");
+        setDetail(res);
+        setSelectedVer(res.selectedVersion || "");
+      } catch (e) {
+        setErr(String(e?.message || e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [community, profile, fullName]
+  );
+
+  React.useEffect(() => {
+    loadDetail(null);
+  }, [loadDetail]);
+
+  const versions = detail?.versions || [];
+  const deps = detail?.dependencies || [];
+  const dependents = detail?.dependents || [];
+
+  return h(
+    DFL.ModalRoot,
+    { onCancel: closeModal, closeModal },
+    h(
+      "div",
+      { style: { minWidth: "520px", maxWidth: "740px", maxHeight: "75vh", display: "flex", flexDirection: "column", gap: "10px" } },
+      loading && !detail
+        ? h("div", { style: { padding: "16px", opacity: 0.85 } }, "Loading mod details...")
+        : err
+        ? h("div", { className: "dt-warning-banner" }, err)
+        : detail && [
+            h(
+              "div",
+              { key: "hdr", style: { display: "flex", gap: "12px", alignItems: "center" } },
+              h(ModThumbnail, { src: detail.icon, alt: detail.name, size: 60 }),
+              h(
+                "div",
+                { style: { flex: 1, minWidth: 0 } },
+                h(
+                  "div",
+                  { style: { fontSize: "19px", fontWeight: 700, wordBreak: "break-word" } },
+                  detail.name
+                ),
+                h(
+                  "div",
+                  { style: { fontSize: "12px", opacity: 0.78, marginTop: "2px" } },
+                  `by ${detail.owner} • ${formatDownloads(detail.downloads)} DL • Rating ${detail.rating} • ${formatBytes(detail.fileSize)}`
+                ),
+                h(
+                  "div",
+                  { style: { fontSize: "12px", opacity: 0.72, marginTop: "2px" } },
+                  [
+                    detail.installed ? `Installed: v${detail.installedVersion}` : "Not installed",
+                    detail.isDeprecated ? "DEPRECATED" : null,
+                    (detail.categories || []).slice(0, 3).join(", ") || null,
+                  ]
+                    .filter(Boolean)
+                    .join(" • ")
+                )
+              )
+            ),
+            h(
+              "div",
+              { key: "desc", style: { fontSize: "13px", opacity: 0.9, lineHeight: 1.4 } },
+              detail.description
+            ),
+            versions.length > 0 &&
+              h(DFL.DropdownItem, {
+                key: "ver",
+                label: "Version to Install",
+                rgOptions: versions.map((v) => ({
+                  data: v.version,
+                  label: `v${v.version}${v.version === detail.latestVersion ? " (Latest)" : ""}${v.version === detail.installedVersion ? " (Installed)" : ""}${!v.isActive ? " [inactive]" : ""} — ${formatDate(v.dateCreated)}`,
+                })),
+                selectedOption: selectedVer,
+                onChange: (o) => {
+                  setSelectedVer(o.data);
+                  loadDetail(o.data);
+                },
+              }),
+            h(
+              "div",
+              { key: "body", style: { overflowY: "auto", maxHeight: "34vh", display: "flex", flexDirection: "column", gap: "8px" } },
+              deps.length > 0 &&
+                h(
+                  "div",
+                  { style: { fontSize: "12px", opacity: 0.85 } },
+                  h("strong", null, `Dependencies (${deps.length}): `),
+                  deps.join(", ")
+                ),
+              dependents.length > 0 &&
+                h(
+                  "div",
+                  { style: { fontSize: "12px", color: "#f5d370" } },
+                  h("strong", null, `Required by (${dependents.length} installed): `),
+                  dependents.join(", ")
+                ),
+              detail.readme
+                ? h(
+                    "div",
+                    null,
+                    h("div", { style: { fontSize: "12px", fontWeight: 700, marginBottom: "4px", opacity: 0.8 } }, "README"),
+                    h("pre", { className: "dt-pre-box", style: { maxHeight: "220px", fontSize: "11px" } }, detail.readme)
+                  )
+                : h(
+                    "div",
+                    { style: { fontSize: "12px", opacity: 0.65 } },
+                    "No local README cached yet. Install this package to view its bundled README."
+                  )
+            ),
+          ],
+      h(
+        DFL.Focusable,
+        {
+          "flow-children": "horizontal",
+          style: { display: "flex", gap: "10px", justifyContent: "flex-end", marginTop: "6px", flexWrap: "wrap" },
+        },
+        detail?.packageUrl &&
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              style: { width: "auto" },
+              onClick: async () => {
+                const ok = await copyText(detail.packageUrl);
+                toast(ok ? "Thunderstore URL copied" : detail.packageUrl);
+              },
+            },
+            "Copy Link"
+          ),
+        detail &&
+          selectedVer &&
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              disabled: installing,
+              style: { width: "auto", color: "#66c0f4" },
+              onClick: async () => {
+                setInstalling(true);
+                try {
+                  closeModal?.();
+                  await onInstallVersion?.(detail.fullName, selectedVer);
+                } finally {
+                  setInstalling(false);
+                }
+              },
+            },
+            detail.installedVersion === selectedVer
+              ? `Reinstall v${selectedVer}`
+              : detail.installed
+              ? `Switch to v${selectedVer}`
+              : `Install v${selectedVer}`
+          ),
+        h(DFL.DialogButton, { className: "dt-btn-auto", style: { width: "auto" }, onClick: closeModal }, "Close")
+      )
+    )
+  );
+}
+
+function UninstallConfirmModal({ mod, profile, impact, onConfirm, closeModal }) {
+  const DFL = window.DFL;
+  const dependents = impact?.dependents || [];
+  const orphans = impact?.removableOrphans || [];
+  const [removeOrphans, setRemoveOrphans] = React.useState(false);
+
+  return h(
+    DFL.ModalRoot,
+    { onCancel: closeModal, closeModal },
+    h("div", { style: { fontSize: "18px", fontWeight: 700, marginBottom: "8px" } }, `Uninstall ${mod.displayName}?`),
+    h(
+      "div",
+      { style: { fontSize: "13px", opacity: 0.88, marginBottom: "10px", lineHeight: 1.4 } },
+      `Remove ${mod.name} from profile "${profile}". User config files will be preserved.`
+    ),
+    dependents.length > 0 &&
+      h(
+        "div",
+        { className: "dt-warning-banner" },
+        `Warning: ${dependents.length} installed mod(s) depend on this package: ${dependents.join(", ")}. Removing it may break them.`
+      ),
+    orphans.length > 0 &&
+      h(DFL.ToggleField, {
+        label: `Also remove ${orphans.length} unused dependenc${orphans.length === 1 ? "y" : "ies"}`,
+        description: orphans.join(", "),
+        checked: removeOrphans,
+        onChange: setRemoveOrphans,
+      }),
+    h(
+      DFL.Focusable,
+      {
+        "flow-children": "horizontal",
+        style: { display: "flex", gap: "10px", justifyContent: "flex-end", marginTop: "12px" },
+      },
+      h(DFL.DialogButton, { className: "dt-btn-auto", style: { width: "auto" }, onClick: closeModal }, "Cancel"),
+      h(
+        DFL.DialogButton,
+        {
+          className: "dt-btn-auto",
+          style: { width: "auto", color: dependents.length > 0 ? "#f5d370" : undefined },
+          onClick: () => {
+            closeModal?.();
+            onConfirm?.(removeOrphans);
+          },
+        },
+        dependents.length > 0 ? "Uninstall Anyway" : "Uninstall"
+      )
+    )
+  );
+}
+
 function showTextInput(opts) {
   window.DFL.showModal(h(TextInputModal, opts));
 }
 
 function showCodeModal(opts) {
   window.DFL.showModal(h(CodeDisplayModal, opts));
+}
+
+function showModDetails(opts) {
+  window.DFL.showModal(h(ModDetailsModal, opts));
+}
+
+function showUninstallConfirm(opts) {
+  window.DFL.showModal(h(UninstallConfirmModal, opts));
 }
 
 function confirmAction(title, text, okText, onOK) {
@@ -390,29 +721,99 @@ function confirmAction(title, text, okText, onOK) {
   );
 }
 
-function isModdedLaunchString(opts) {
-  if (!opts || typeof opts !== "string") return false;
-  return (
-    opts.includes("--r2profile") ||
-    opts.includes("--doorstop-") ||
-    opts.includes("--melonloader.basedir") ||
-    opts.includes("--rom_modding_root_folder") ||
-    opts.includes("--pak-dir") ||
-    opts.includes("--mod-dir") ||
-    opts.includes("linux_wrapper.sh")
+// Always reserves space for both the Steam top bar and the Big Picture bottom footer bar.
+const Screen = ({ children }) =>
+  h(
+    "div",
+    {
+      style: {
+        marginTop: "var(--basicui-header-height, 40px)",
+        height:
+          "calc(100% - var(--basicui-header-height, 40px) - var(--gamepadui-current-footer-height, 42px))",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+      },
+    },
+    h("style", null, FOCUS_STYLE_CSS),
+    children
+  );
+
+const ScrollBody = ({ children }) =>
+  h(
+    "div",
+    {
+      style: {
+        height: "100%",
+        overflowY: "auto",
+        padding: "4px 2.8vw 112px",
+        boxSizing: "border-box",
+      },
+    },
+    h(window.DFL.DialogBody, null, children)
+  );
+
+function ProgressBanner({ progress }) {
+  if (!progress?.active && !progress?.message) return null;
+  const pct =
+    progress.total > 0 ? Math.min(100, Math.round((progress.current / progress.total) * 100)) : 20;
+  return h(
+    "div",
+    { className: "dt-progress-bar" },
+    h("div", null, progress.message || "Working..."),
+    h(
+      "div",
+      { className: "dt-progress-track" },
+      h("div", { className: "dt-progress-fill", style: { width: `${pct}%` } })
+    )
   );
 }
 
-async function applyModdedArgsToSteam(community, profileName, appid) {
-  const currentOpts = getCurrentSteamLaunchOptions(appid) || null;
-  const prep = await applySteamLaunch(community, profileName, currentOpts);
-  if (!prep || !prep.ok) {
-    throw new Error(prep?.error || "Failed to apply launch options");
-  }
-  setSteamLaunchOptions(appid, prep.launchOptions);
-  return prep;
+function WarningBanner({ text }) {
+  if (!text) return null;
+  return h("div", { className: "dt-warning-banner" }, text);
 }
 
+function PaginationRow({ page, totalPages, loading, onPageChange }) {
+  const DFL = window.DFL;
+  if (!totalPages || totalPages <= 1) return null;
+  return h(
+    DFL.Field,
+    {
+      label: `Page ${page} of ${totalPages}`,
+      childrenContainerWidth: "fixed",
+    },
+    h(
+      DFL.Focusable,
+      {
+        "flow-children": "horizontal",
+        style: { display: "flex", gap: "10px", alignItems: "center" },
+      },
+      h(
+        DFL.DialogButton,
+        {
+          className: "dt-btn-auto",
+          disabled: page <= 1 || loading,
+          style: { width: "auto", minWidth: "100px" },
+          onClick: () => onPageChange(Math.max(1, page - 1)),
+        },
+        "Previous"
+      ),
+      h(
+        DFL.DialogButton,
+        {
+          className: "dt-btn-auto",
+          disabled: page >= totalPages || loading,
+          style: { width: "auto", minWidth: "100px" },
+          onClick: () => onPageChange(Math.min(totalPages, page + 1)),
+        },
+        "Next"
+      )
+    )
+  );
+}
+
+// --- 04_sidebar.js ---
 // ==================== Quick Access Menu (QAM) ====================
 function SidebarContent() {
   const DFL = window.DFL;
@@ -430,7 +831,7 @@ function SidebarContent() {
     const chosen = requestedCommunity || b.activeCommunity || (b.games[0]?.community ?? "");
     setCommunity(chosen);
     if (chosen) {
-      const gs = await getGameState(chosen);
+      const gs = await getGameState(chosen, false);
       setGameState(gs);
     } else {
       setGameState(null);
@@ -475,6 +876,10 @@ function SidebarContent() {
   const mods = gameState?.mods || [];
   const enabledCount = mods.filter((m) => m.enabled).length;
   const appid = gameState?.appid || activeGame?.appid || "";
+  const recPack = gameState?.recommendedLoaderPack;
+  const loaderReady = gameState?.launch?.loaderReady ?? true;
+  const protonWarn = gameState?.protonStatus?.status === "warning" ? gameState.protonStatus.message : "";
+  const autoSync = boot?.uiPrefs?.autoSyncOnProfileSwitch ?? false;
 
   const currentSteamOpts =
     (appid ? getCurrentSteamLaunchOptions(appid) : "") || gameState?.currentLaunchOptions || "";
@@ -519,7 +924,7 @@ function SidebarContent() {
               { key: "profile-select" },
               h(DFL.DropdownItem, {
                 label: "Profile",
-                description: `${enabledCount} of ${mods.length} mods enabled`,
+                description: `${enabledCount} of ${mods.length} mods enabled${gameState?.updatesChecked && gameState?.updatesCount ? ` • ${gameState.updatesCount} updates` : ""}${autoSync ? " • Auto-sync ON" : ""}`,
                 disabled: !!busy || !community,
                 rgOptions: profiles.map((p) => ({ data: p, label: p })),
                 selectedOption: activeProfile,
@@ -527,8 +932,14 @@ function SidebarContent() {
                   withBusy("profile", async () => {
                     const r = await selectProfile(community, opt.data);
                     if (!r.ok) throw new Error(r.error);
+                    if (r.syncedLaunchOptions && r.appid) {
+                      setSteamLaunchOptions(r.appid, r.syncedLaunchOptions);
+                    }
                     await loadAll(community);
-                    toast("Profile Selected", `${activeGame?.displayName || community}: ${opt.data}`);
+                    toast(
+                      "Profile Selected",
+                      `${activeGame?.displayName || community}: ${opt.data}${r.syncedLaunchOptions ? " (Steam args synced)" : ""}`
+                    );
                   }),
               })
             ),
@@ -553,6 +964,9 @@ function SidebarContent() {
                         withBusy("profile-create", async () => {
                           const r = await createProfile(community, trimmed);
                           if (!r.ok) throw new Error(r.error);
+                          if (r.syncedLaunchOptions && r.appid) {
+                            setSteamLaunchOptions(r.appid, r.syncedLaunchOptions);
+                          }
                           await loadAll(community);
                           toast("Profile Created", `${r.activeProfile || trimmed}`);
                         });
@@ -562,6 +976,28 @@ function SidebarContent() {
                 busy === "profile-create" ? "Creating..." : "New Profile"
               )
             ),
+            !loaderReady &&
+              recPack?.fullName &&
+              h(
+                DFL.PanelSectionRow,
+                { key: "install-loader" },
+                h(
+                  DFL.ButtonItem,
+                  {
+                    layout: "below",
+                    disabled: !!busy,
+                    description: `Loader not ready — install ${recPack.fullName}`,
+                    onClick: () =>
+                      withBusy("loader", async () => {
+                        const r = await installMod(community, activeProfile, recPack.fullName, recPack.version || null);
+                        if (!r.ok) throw new Error(r.error);
+                        await loadAll(community);
+                        toast("Loader Installed", recPack.fullName);
+                      }),
+                  },
+                  busy === "loader" ? "Installing Loader..." : `Install ${recPack.fullName.split("-").pop()}`
+                )
+              ),
           ]
     ),
 
@@ -569,6 +1005,15 @@ function SidebarContent() {
       h(
         DFL.PanelSection,
         { title: "Steam Launch" },
+        protonWarn &&
+          h(
+            DFL.PanelSectionRow,
+            null,
+            h(DFL.Field, {
+              label: "Proton Warning",
+              description: protonWarn,
+            })
+          ),
         h(
           DFL.PanelSectionRow,
           null,
@@ -685,7 +1130,7 @@ function SidebarContent() {
           DFL.ButtonItem,
           {
             layout: "below",
-            description: "Browse Thunderstore, manage mods & import/export profile codes",
+            description: "Browse mods, view logs, manage profiles & share codes",
             onClick: () => {
               DFL.Navigation?.Navigate?.(FULL_ROUTE);
               DFL.Navigation?.CloseSideMenus?.();
@@ -701,84 +1146,31 @@ function SidebarContent() {
           label: "Shared r2modman Folder",
           description: boot.dataDir,
         })
-      )
-    )
-  );
-}
-
-// ==================== Full-Page Manager ====================
-// Always reserves space for both the Steam top bar and the Big Picture bottom footer bar.
-const Screen = ({ children }) =>
-  h(
-    "div",
-    {
-      style: {
-        marginTop: "var(--basicui-header-height, 40px)",
-        height:
-          "calc(100% - var(--basicui-header-height, 40px) - var(--gamepadui-current-footer-height, 42px))",
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-      },
-    },
-    h("style", null, FOCUS_STYLE_CSS),
-    children
-  );
-
-const ScrollBody = ({ children }) =>
-  h(
-    "div",
-    {
-      style: {
-        height: "100%",
-        overflowY: "auto",
-        padding: "4px 2.8vw 112px",
-        boxSizing: "border-box",
-      },
-    },
-    h(window.DFL.DialogBody, null, children)
-  );
-
-function PaginationRow({ page, totalPages, loading, onPageChange }) {
-  const DFL = window.DFL;
-  if (!totalPages || totalPages <= 1) return null;
-  return h(
-    DFL.Field,
-    {
-      label: `Page ${page} of ${totalPages}`,
-      childrenContainerWidth: "fixed",
-    },
-    h(
-      DFL.Focusable,
-      {
-        "flow-children": "horizontal",
-        style: { display: "flex", gap: "10px", alignItems: "center" },
-      },
-      h(
-        DFL.DialogButton,
-        {
-          className: "dt-btn-auto",
-          disabled: page <= 1 || loading,
-          style: { width: "auto", minWidth: "100px" },
-          onClick: () => onPageChange(Math.max(1, page - 1)),
-        },
-        "Previous"
       ),
       h(
-        DFL.DialogButton,
-        {
-          className: "dt-btn-auto",
-          disabled: page >= totalPages || loading,
-          style: { width: "auto", minWidth: "100px" },
-          onClick: () => onPageChange(Math.min(totalPages, page + 1)),
-        },
-        "Next"
+        DFL.PanelSectionRow,
+        null,
+        h(DFL.Field, {
+          label: "DeckyThunder Version",
+          description: `v${boot.pluginVersion || "0.3.0"}`,
+        })
       )
     )
   );
 }
 
-function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, onUpdateUiPrefs }) {
+// --- 05_tab_installed.js ---
+function InstalledModsTab({
+  community,
+  gameState,
+  uiPrefs,
+  busy,
+  runTask,
+  onRefresh,
+  onUpdateUiPrefs,
+  checkingUpdates,
+  onCheckUpdates,
+}) {
   const DFL = window.DFL;
   const [filter, setFilter] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("all");
@@ -786,8 +1178,12 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
   const mods = gameState?.mods || [];
   const profile = gameState?.activeProfile || "Default";
   const updatesCount = gameState?.updatesCount ?? mods.filter((m) => m.hasUpdate).length;
+  const updatesChecked = gameState?.updatesChecked ?? false;
   const showThumbs = uiPrefs?.showThumbnails ?? true;
   const viewMode = uiPrefs?.viewMode || "list";
+  const recPack = gameState?.recommendedLoaderPack;
+  const loaderReady = gameState?.launch?.loaderReady ?? true;
+  const protonWarn = gameState?.protonStatus?.status === "warning" ? gameState.protonStatus.message : "";
 
   const q = filter.trim().toLowerCase();
   const visible = mods.filter((m) => {
@@ -801,6 +1197,47 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
       m.authorName.toLowerCase().includes(q)
     );
   });
+
+  const handleUninstallClick = async (m) => {
+    try {
+      const impact = await getUninstallImpact(community, profile, m.name);
+      showUninstallConfirm({
+        mod: m,
+        profile,
+        impact: impact?.ok ? impact : { dependents: [], removableOrphans: [] },
+        onConfirm: (removeOrphans) =>
+          runTask(`rm-${m.name}`, async () => {
+            const r = await uninstallMod(community, profile, m.name, removeOrphans);
+            if (!r.ok) throw new Error(r.error);
+            const removedCount = r.removedAll?.length || 1;
+            toast(
+              "Mod Uninstalled",
+              removedCount > 1
+                ? `${m.displayName} (+${removedCount - 1} unused dependencies)`
+                : m.displayName
+            );
+            await onRefresh();
+          }),
+      });
+    } catch (e) {
+      toast("Uninstall Check Failed", String(e?.message || e));
+    }
+  };
+
+  const openDetails = (m) => {
+    showModDetails({
+      community,
+      profile,
+      fullName: m.name,
+      onInstallVersion: (fn, ver) =>
+        runTask(`inst-${fn}`, async () => {
+          const r = await installMod(community, profile, fn, ver);
+          if (!r.ok) throw new Error(r.error);
+          toast("Version Installed", formatBatchSummary(`${fn} -> v${ver}`, r));
+          await onRefresh();
+        }),
+    });
+  };
 
   const renderModActions = (m, compact = false) =>
     h(
@@ -825,12 +1262,26 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
               runTask(`upd-${m.name}`, async () => {
                 const r = await installMod(community, profile, m.name, m.latestVersion);
                 if (!r.ok) throw new Error(r.error);
-                toast("Mod Updated", `${m.displayName} -> v${m.latestVersion}`);
+                toast("Mod Updated", formatBatchSummary(`${m.displayName} -> v${m.latestVersion}`, r));
                 await onRefresh();
               }),
           },
           busy === `upd-${m.name}` ? "Updating..." : `Update -> ${m.latestVersion}`
         ),
+      h(
+        DFL.DialogButton,
+        {
+          className: compact ? undefined : "dt-btn-auto",
+          disabled: !!busy,
+          style: {
+            width: compact ? undefined : "auto",
+            minWidth: compact ? "74px" : "80px",
+            flex: compact ? "1 1 0" : "0 0 auto",
+          },
+          onClick: () => openDetails(m),
+        },
+        "Details"
+      ),
       h(
         DFL.DialogButton,
         {
@@ -858,22 +1309,10 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
           disabled: !!busy,
           style: {
             width: compact ? undefined : "auto",
-            minWidth: compact ? "82px" : "90px",
+            minWidth: compact ? "80px" : "86px",
             flex: compact ? "1 1 0" : "0 0 auto",
           },
-          onClick: () =>
-            confirmAction(
-              "Uninstall Mod",
-              `Remove ${m.displayName} (${m.name}) from profile "${profile}"? User config files will be preserved.`,
-              "Uninstall",
-              () =>
-                runTask(`rm-${m.name}`, async () => {
-                  const r = await uninstallMod(community, profile, m.name);
-                  if (!r.ok) throw new Error(r.error);
-                  toast("Mod Uninstalled", m.displayName);
-                  await onRefresh();
-                })
-            ),
+          onClick: () => handleUninstallClick(m),
         },
         "Remove"
       )
@@ -890,12 +1329,14 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
         null,
         `Profile "${profile}" — ${mods.length} Installed${updatesCount ? ` (${updatesCount} updates)` : ""}`
       ),
-      updatesCount > 0 &&
+      protonWarn && h(WarningBanner, { text: protonWarn }),
+      !loaderReady &&
+        recPack?.fullName &&
         h(
           DFL.Field,
           {
-            label: `${updatesCount} Mod Update${updatesCount === 1 ? "" : "s"} Available`,
-            description: "Updates all outdated mods in this profile to their latest Thunderstore releases.",
+            label: `Modloader Not Ready (${gameState?.packageLoader || "loader"})`,
+            description: `Recommended pack: ${recPack.fullName}${recPack.version ? ` v${recPack.version}` : ""}`,
             childrenContainerWidth: "fixed",
           },
           h(
@@ -903,22 +1344,70 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
             {
               className: "dt-btn-auto",
               disabled: !!busy,
-              style: { width: "auto", minWidth: "130px", color: "#66c0f4" },
+              style: { width: "auto", color: "#66c0f4" },
               onClick: () =>
-                runTask("update-all", async () => {
-                  toast("Updating Mods...", `Checking and updating ${updatesCount} mod(s)`);
-                  const r = await updateAllMods(community, profile);
+                runTask("install-loader-pack", async () => {
+                  const r = await installMod(community, profile, recPack.fullName, recPack.version || null);
                   if (!r.ok) throw new Error(r.error);
-                  toast(
-                    "Update All Complete",
-                    `${r.updatedCount || 0} mod(s) updated in "${profile}".`
-                  );
+                  toast("Loader Pack Installed", formatBatchSummary(recPack.fullName, r));
                   await onRefresh();
                 }),
             },
-            busy === "update-all" ? "Updating..." : `Update All (${updatesCount})`
+            busy === "install-loader-pack" ? "Installing..." : "Install Loader Pack"
           )
         ),
+      h(
+        DFL.Field,
+        {
+          label: updatesCount > 0
+            ? `${updatesCount} Mod Update${updatesCount === 1 ? "" : "s"} Available`
+            : updatesChecked
+            ? "All Mods Up to Date"
+            : "Update Check Pending",
+          description: updatesCount > 0
+            ? "Updates all outdated mods in this profile to their latest Thunderstore releases."
+            : "Check Thunderstore for newer releases of installed mods.",
+          childrenContainerWidth: "fixed",
+        },
+        h(
+          DFL.Focusable,
+          {
+            "flow-children": "horizontal",
+            style: { display: "flex", gap: "8px", alignItems: "center" },
+          },
+          updatesCount > 0 &&
+            h(
+              DFL.DialogButton,
+              {
+                className: "dt-btn-auto",
+                disabled: !!busy,
+                style: { width: "auto", minWidth: "130px", color: "#66c0f4" },
+                onClick: () =>
+                  runTask("update-all", async () => {
+                    toast("Updating Mods...", `Checking and updating ${updatesCount} mod(s)`);
+                    const r = await updateAllMods(community, profile, false);
+                    if (!r.ok) throw new Error(r.error);
+                    toast(
+                      "Update All Complete",
+                      formatBatchSummary(`${r.updatedCount || 0} updated in "${profile}"`, r)
+                    );
+                    await onRefresh();
+                  }),
+              },
+              busy === "update-all" ? "Updating..." : `Update All (${updatesCount})`
+            ),
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              disabled: !!busy || checkingUpdates,
+              style: { width: "auto", minWidth: "120px" },
+              onClick: () => onCheckUpdates(true),
+            },
+            checkingUpdates ? "Checking..." : "Check Updates"
+          )
+        )
+      ),
       mods.length > 0 &&
         h(
           DFL.Field,
@@ -1124,12 +1613,14 @@ function InstalledModsTab({ community, gameState, uiPrefs, busy, runTask, onRefr
   );
 }
 
+// --- 06_tab_browse.js ---
 function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, onUpdateUiPrefs }) {
   const DFL = window.DFL;
   const { useState, useEffect, useCallback } = React;
   const profile = gameState?.activeProfile || "Default";
   const showThumbs = uiPrefs?.showThumbnails ?? true;
   const viewMode = uiPrefs?.viewMode || "list";
+  const includeDeprecated = uiPrefs?.includeDeprecated ?? false;
 
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -1156,7 +1647,8 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
           targetPage,
           viewMode === "grid" ? 18 : 15,
           showNsfw,
-          force
+          force,
+          includeDeprecated
         );
         setCatalog(res);
       } catch (e) {
@@ -1165,7 +1657,7 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
         setLoading(false);
       }
     },
-    [community, profile, sortBy, category, filterMode, showNsfw, viewMode, page, appliedQuery]
+    [community, profile, sortBy, category, filterMode, showNsfw, includeDeprecated, viewMode, page, appliedQuery]
   );
 
   useEffect(() => {
@@ -1185,7 +1677,7 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
 
   useEffect(() => {
     loadCatalog(page, appliedQuery, false);
-  }, [community, profile, sortBy, category, filterMode, showNsfw, viewMode, page, appliedQuery]);
+  }, [community, profile, sortBy, category, filterMode, showNsfw, includeDeprecated, viewMode, page, appliedQuery]);
 
   const items = catalog?.items || [];
   const categories = catalog?.categories || [];
@@ -1195,7 +1687,29 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
     setAppliedQuery(query);
   };
 
-  const renderInstallButton = (item, fullWidth = false) => {
+  const installSpecificVersion = (fullName, version, labelName = null) =>
+    runTask(`inst-${fullName}`, async () => {
+      const r = await installMod(community, profile, fullName, version);
+      if (!r.ok) throw new Error(r.error);
+      const count = r.installed?.length || 0;
+      toast(
+        "Installed",
+        formatBatchSummary(`${labelName || fullName} v${version} (+${Math.max(0, count - 1)} deps)`, r)
+      );
+      await onRefresh();
+      await loadCatalog(page, appliedQuery, false);
+    });
+
+  const openDetails = (item) => {
+    showModDetails({
+      community,
+      profile,
+      fullName: item.fullName,
+      onInstallVersion: (fn, ver) => installSpecificVersion(fn, ver, item.name),
+    });
+  };
+
+  const renderActions = (item, compact = false) => {
     const btnLabel =
       busy === `inst-${item.fullName}`
         ? "Installing..."
@@ -1206,26 +1720,31 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
         : "Install";
 
     return h(
-      DFL.DialogButton,
+      DFL.Focusable,
       {
-        disabled: !!busy,
-        style: fullWidth ? { width: "100%" } : { minWidth: "128px" },
-        onClick: () =>
-          runTask(`inst-${item.fullName}`, async () => {
-            const r = await installMod(community, profile, item.fullName, item.latestVersion);
-            if (!r.ok) throw new Error(r.error);
-            const count = r.installed?.length || 0;
-            toast(
-              "Installed",
-              `${item.name} (+${Math.max(0, count - 1)} dependencies).${
-                r.missing?.length ? ` Missing: ${r.missing.join(", ")}` : ""
-              }`
-            );
-            await onRefresh();
-            await loadCatalog(page, appliedQuery, false);
-          }),
+        "flow-children": "horizontal",
+        style: { display: "flex", gap: "8px", alignItems: "center", width: compact ? "100%" : "auto" },
       },
-      btnLabel
+      h(
+        DFL.DialogButton,
+        {
+          className: compact ? undefined : "dt-btn-auto",
+          disabled: !!busy,
+          style: compact ? { flex: "1 1 0" } : { width: "auto", minWidth: "82px" },
+          onClick: () => openDetails(item),
+        },
+        "Details"
+      ),
+      h(
+        DFL.DialogButton,
+        {
+          className: compact ? undefined : "dt-btn-auto",
+          disabled: !!busy,
+          style: compact ? { flex: "1 1 0", color: "#66c0f4" } : { width: "auto", minWidth: "120px", color: "#66c0f4" },
+          onClick: () => installSpecificVersion(item.fullName, item.latestVersion, item.name),
+        },
+        btnLabel
+      )
     );
   };
 
@@ -1349,6 +1868,14 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
         onChange: (val) => onUpdateUiPrefs({ showThumbnails: val }),
       }),
       h(DFL.ToggleField, {
+        label: "Include Deprecated Packages",
+        checked: includeDeprecated,
+        onChange: (val) => {
+          setPage(1);
+          onUpdateUiPrefs({ includeDeprecated: val });
+        },
+      }),
+      h(DFL.ToggleField, {
         label: "Show NSFW Packages",
         checked: showNsfw,
         onChange: (val) => {
@@ -1466,7 +1993,7 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
                       .filter(Boolean)
                       .join(" • ")
                   ),
-                renderInstallButton(item, true)
+                renderActions(item, true)
               );
             })
           )
@@ -1500,7 +2027,7 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
                 description: statusDesc,
                 childrenContainerWidth: "fixed",
               },
-              renderInstallButton(item, false)
+              renderActions(item, false)
             );
           }),
 
@@ -1515,12 +2042,14 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
   );
 }
 
-function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
+// --- 07_tab_profiles.js ---
+function ProfilesTab({ community, gameState, busy, runTask, onRefresh, boot }) {
   const DFL = window.DFL;
   const profiles = gameState?.profiles || ["Default"];
   const activeProfile = gameState?.activeProfile || "Default";
   const appid = gameState?.appid || "";
   const launch = gameState?.launch;
+  const protonWarn = gameState?.protonStatus?.status === "warning" ? gameState.protonStatus.message : "";
 
   return h(
     ScrollBody,
@@ -1551,6 +2080,9 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
                   runTask("create-prof", async () => {
                     const r = await createProfile(community, name.trim());
                     if (!r.ok) throw new Error(r.error);
+                    if (r.syncedLaunchOptions && r.appid) {
+                      setSteamLaunchOptions(r.appid, r.syncedLaunchOptions);
+                    }
                     toast("Profile Created", r.activeProfile);
                     await onRefresh();
                   });
@@ -1585,7 +2117,7 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
                     if (!r.ok) throw new Error(r.error);
                     toast(
                       "Profile Imported",
-                      `${r.profileName}: ${r.installed.length} installed, ${r.configsWritten} config files`
+                      formatBatchSummary(`${r.profileName}: ${r.installed.length} installed, ${r.configsWritten} configs`, r)
                     );
                     await onRefresh();
                   });
@@ -1598,29 +2130,92 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
       h(
         DFL.Field,
         {
-          label: `Export Active Profile ("${activeProfile}")`,
-          description: "Uploads mods.yml + config files as an r2modman share code.",
+          label: "Import Local .r2z File",
+          description: "Import a backup archive from disk (works offline and >20 MB).",
           childrenContainerWidth: "fixed",
         },
         h(
           DFL.DialogButton,
           {
             disabled: !!busy,
-            onClick: () =>
-              runTask("export-code", async () => {
-                const r = await exportProfileCode(community, activeProfile);
-                if (!r.ok) throw new Error(r.error);
-                await copyText(r.code);
-                showCodeModal({
-                  title: `Profile Exported: ${activeProfile}`,
-                  subtitle: `${r.modCount} mods, ${r.configCount} config files (${formatBytes(
-                    r.sizeBytes
-                  )}) — compatible with r2modman`,
-                  value: r.code,
+            onClick: async () => {
+              try {
+                const picked = await openFilePicker(0, boot?.dataDir || "/home", true, false, undefined, ["r2z", "zip"]);
+                const chosen = picked?.realpath || picked?.path;
+                if (!chosen) return;
+                await runTask("import-file", async () => {
+                  toast("Importing .r2z...", chosen);
+                  const r = await importProfileFile(community, chosen, null);
+                  if (!r.ok) throw new Error(r.error);
+                  toast(
+                    "Profile Imported",
+                    formatBatchSummary(`${r.profileName}: ${r.installed.length} installed, ${r.configsWritten} configs`, r)
+                  );
+                  await onRefresh();
                 });
-              }),
+              } catch {
+                // Cancelled picker
+              }
+            },
           },
-          busy === "export-code" ? "Uploading..." : "Export Share Code"
+          busy === "import-file" ? "Importing..." : "Import .r2z"
+        )
+      ),
+      h(
+        DFL.Field,
+        {
+          label: `Export Active Profile ("${activeProfile}")`,
+          description: "Share online as a Thunderstore code or save a local .r2z backup file.",
+          childrenContainerWidth: "fixed",
+        },
+        h(
+          DFL.Focusable,
+          {
+            "flow-children": "horizontal",
+            style: { display: "flex", gap: "8px" },
+          },
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              style: { width: "auto" },
+              disabled: !!busy,
+              onClick: () =>
+                runTask("export-code", async () => {
+                  const r = await exportProfileCode(community, activeProfile);
+                  if (!r.ok) throw new Error(r.error);
+                  await copyText(r.code);
+                  showCodeModal({
+                    title: `Profile Exported: ${activeProfile}`,
+                    subtitle: `${r.modCount} mods, ${r.configCount} config files (${formatBytes(
+                      r.sizeBytes
+                    )}) — compatible with r2modman`,
+                    value: r.code,
+                  });
+                }),
+            },
+            busy === "export-code" ? "Uploading..." : "Share Code"
+          ),
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              style: { width: "auto" },
+              disabled: !!busy,
+              onClick: () =>
+                runTask("export-file", async () => {
+                  const r = await exportProfileFile(community, activeProfile, null);
+                  if (!r.ok) throw new Error(r.error);
+                  toast("Backup Saved", `${r.filePath} (${formatBytes(r.sizeBytes)})`);
+                  showCodeModal({
+                    title: `Local Backup Saved: ${activeProfile}`,
+                    subtitle: `${r.modCount} mods, ${r.configCount} config files (${formatBytes(r.sizeBytes)})`,
+                    value: r.filePath,
+                  });
+                }),
+            },
+            busy === "export-file" ? "Saving..." : "Save .r2z"
+          )
         )
       )
     ),
@@ -1642,7 +2237,7 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
             DFL.Focusable,
             {
               "flow-children": "horizontal",
-              style: { display: "flex", gap: "8px" },
+              style: { display: "flex", gap: "8px", flexWrap: "wrap" },
             },
             !isActive &&
               h(
@@ -1655,10 +2250,69 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
                     runTask(`sel-${p}`, async () => {
                       const r = await selectProfile(community, p);
                       if (!r.ok) throw new Error(r.error);
+                      if (r.syncedLaunchOptions && r.appid) {
+                        setSteamLaunchOptions(r.appid, r.syncedLaunchOptions);
+                      }
                       await onRefresh();
                     }),
                 },
                 "Select"
+              ),
+            h(
+              DFL.DialogButton,
+              {
+                className: "dt-btn-auto",
+                style: { width: "auto" },
+                disabled: !!busy,
+                onClick: () =>
+                  showTextInput({
+                    title: `Clone "${p}"`,
+                    description: "Enter a name for the cloned profile:",
+                    defaultValue: `${p}-copy`,
+                    okText: "Clone",
+                    onOK: (name) => {
+                      const trimmed = (name || "").trim();
+                      if (!trimmed) return;
+                      runTask(`clone-${p}`, async () => {
+                        const r = await cloneProfile(community, p, trimmed);
+                        if (!r.ok) throw new Error(r.error);
+                        toast("Profile Cloned", r.profileName);
+                        await onRefresh();
+                      });
+                    },
+                  }),
+              },
+              "Clone"
+            ),
+            p !== "Default" &&
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  style: { width: "auto" },
+                  disabled: !!busy,
+                  onClick: () =>
+                    showTextInput({
+                      title: `Rename "${p}"`,
+                      description: "Enter a new profile name (updates Steam launch args if active):",
+                      defaultValue: p,
+                      okText: "Rename",
+                      onOK: (name) => {
+                        const trimmed = (name || "").trim();
+                        if (!trimmed || trimmed === p) return;
+                        runTask(`ren-${p}`, async () => {
+                          const r = await renameProfile(community, p, trimmed);
+                          if (!r.ok) throw new Error(r.error);
+                          if (r.updatedLaunchOptions && r.appid) {
+                            setSteamLaunchOptions(r.appid, r.updatedLaunchOptions);
+                          }
+                          toast("Profile Renamed", `${p} -> ${r.profileName}`);
+                          await onRefresh();
+                        });
+                      },
+                    }),
+                },
+                "Rename"
               ),
             p !== "Default" &&
               h(
@@ -1670,13 +2324,19 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
                   onClick: () =>
                     confirmAction(
                       "Delete Profile",
-                      `Permanently delete profile "${p}" and its mods/configs?`,
+                      `Permanently delete profile "${p}" and its mods/configs? Stale Steam launch args pointing to this profile will also be cleaned.`,
                       "Delete",
                       () =>
                         runTask(`del-${p}`, async () => {
                           const r = await deleteProfile(community, p);
                           if (!r.ok) throw new Error(r.error);
-                          toast("Profile Deleted", p);
+                          if (r.cleanedSteamArgs && r.appid) {
+                            setSteamLaunchOptions(r.appid, r.restoredLaunchOptions ?? "");
+                          }
+                          toast(
+                            "Profile Deleted",
+                            r.cleanedSteamArgs ? `${p} (cleaned Steam launch args)` : p
+                          );
                           await onRefresh();
                         })
                     ),
@@ -1693,6 +2353,7 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
         DFL.DialogControlsSection,
         null,
         h(DFL.DialogControlsSectionHeader, null, "Steam Launch Options"),
+        protonWarn && h(WarningBanner, { text: protonWarn }),
         h(DFL.Field, {
           label: `Detected Mode: ${launch.mode}`,
           description: launch.launchOptions,
@@ -1741,11 +2402,483 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh }) {
   );
 }
 
-function SettingsTab({ boot, community, uiPrefs, busy, runTask, onFullReload, onUpdateUiPrefs }) {
+// --- 08_tab_tools.js ---
+function ConfigEditorSection({ community, profile, busy, runTask }) {
   const DFL = window.DFL;
+  const { useState, useEffect, useCallback } = React;
+
+  const [files, setFiles] = useState([]);
+  const [selectedRel, setSelectedRel] = useState("");
+  const [loaded, setLoaded] = useState(null);
+  const [draftValues, setDraftValues] = useState({});
+  const [rawText, setRawText] = useState("");
+  const [rawMode, setRawMode] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [filterText, setFilterText] = useState("");
+
+  const loadList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listConfigFiles(community, profile);
+      if (res?.ok) {
+        const list = res.files || [];
+        setFiles(list);
+        if (list.length > 0 && !list.some((f) => f.relPath === selectedRel)) {
+          setSelectedRel(list[0].relPath);
+        } else if (list.length === 0) {
+          setSelectedRel("");
+          setLoaded(null);
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [community, profile, selectedRel]);
+
+  useEffect(() => {
+    setSelectedRel("");
+    setLoaded(null);
+    loadList();
+  }, [community, profile]);
+
+  const loadFile = useCallback(async (relPath) => {
+    if (!relPath) {
+      setLoaded(null);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await readConfigFile(community, profile, relPath);
+      if (!res?.ok) throw new Error(res?.error || "Failed to read config");
+      setLoaded(res);
+      setRawText(res.content || "");
+      setRawMode(res.format !== "bepinex_cfg");
+      const init = {};
+      for (const sec of res.sections || []) {
+        for (const ent of sec.entries || []) {
+          init[`${sec.name}::${ent.key}`] = ent.value;
+        }
+      }
+      setDraftValues(init);
+    } catch (e) {
+      toast("Config Load Error", String(e?.message || e));
+      setLoaded(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [community, profile]);
+
+  useEffect(() => {
+    if (selectedRel) loadFile(selectedRel);
+  }, [selectedRel, loadFile]);
+
+  const handleSave = () =>
+    runTask("save-cfg", async () => {
+      if (!selectedRel) return;
+      if (rawMode || loaded?.format !== "bepinex_cfg") {
+        const r = await saveConfigFile(community, profile, selectedRel, rawText, null);
+        if (!r.ok) throw new Error(r.error);
+      } else {
+        const updates = [];
+        for (const sec of loaded.sections || []) {
+          for (const ent of sec.entries || []) {
+            const k = `${sec.name}::${ent.key}`;
+            if (draftValues[k] !== undefined && draftValues[k] !== ent.value) {
+              updates.push({ section: sec.name, key: ent.key, value: String(draftValues[k]) });
+            }
+          }
+        }
+        if (updates.length === 0) {
+          toast("No Changes", "Edit a setting before saving.");
+          return;
+        }
+        const r = await saveConfigFile(community, profile, selectedRel, null, updates);
+        if (!r.ok) throw new Error(r.error);
+      }
+      toast("Config Saved", selectedRel);
+      await loadFile(selectedRel);
+    });
+
+  const q = filterText.trim().toLowerCase();
+
+  return h(
+    React.Fragment,
+    null,
+    h(
+      DFL.DialogControlsSection,
+      null,
+      h(DFL.DialogControlsSectionHeader, null, `Mod Configs — ${profile}`),
+      files.length === 0 && !loading
+        ? h(DFL.Field, {
+            label: "No config files found yet",
+            description: "Launch the game once with your mods enabled so configs are generated.",
+            focusable: true,
+          })
+        : [
+            h(DFL.DropdownItem, {
+              key: "cfg-pick",
+              label: "Config File",
+              rgOptions: files.map((f) => ({
+                data: f.relPath,
+                label: `${f.name} (${formatBytes(f.sizeBytes)})`,
+              })),
+              selectedOption: selectedRel,
+              onChange: (o) => setSelectedRel(o.data),
+            }),
+            h(
+              DFL.Field,
+              { key: "cfg-actions", label: "Actions", childrenContainerWidth: "fixed" },
+              h(
+                DFL.Focusable,
+                {
+                  "flow-children": "horizontal",
+                  style: { display: "flex", gap: "8px", flexWrap: "wrap" },
+                },
+                h(
+                  DFL.DialogButton,
+                  {
+                    className: "dt-btn-auto",
+                    style: { width: "auto" },
+                    disabled: !!busy || loading,
+                    onClick: loadList,
+                  },
+                  "Refresh"
+                ),
+                loaded?.format === "bepinex_cfg" &&
+                  h(
+                    DFL.DialogButton,
+                    {
+                      className: "dt-btn-auto",
+                      style: { width: "auto" },
+                      disabled: !!busy || !loaded,
+                      onClick: () => setRawMode(!rawMode),
+                    },
+                    rawMode ? "Structured View" : "Raw Text"
+                  ),
+                h(
+                  DFL.DialogButton,
+                  {
+                    className: "dt-btn-auto",
+                    style: { width: "auto", color: "#a4d007" },
+                    disabled: !!busy || !loaded,
+                    onClick: handleSave,
+                  },
+                  busy === "save-cfg" ? "Saving..." : "Save Config"
+                )
+              )
+            ),
+            !rawMode &&
+              loaded?.format === "bepinex_cfg" &&
+              h(
+                DFL.Field,
+                { key: "cfg-filter", label: "Filter settings", childrenLayout: "below", childrenContainerWidth: "max" },
+                h(DFL.TextField, {
+                  value: filterText,
+                  placeholder: "Filter by section, key, or description...",
+                  onChange: (e) => setFilterText(e?.target?.value ?? ""),
+                  style: { width: "100%", boxSizing: "border-box" },
+                })
+              ),
+          ]
+    ),
+
+    loaded &&
+      (rawMode || loaded.format !== "bepinex_cfg"
+        ? h(
+            DFL.DialogControlsSection,
+            null,
+            h(DFL.DialogControlsSectionHeader, null, `Raw Editor — ${selectedRel}`),
+            h("textarea", {
+              value: rawText,
+              onChange: (e) => setRawText(e?.target?.value ?? ""),
+              style: {
+                width: "100%",
+                minHeight: "340px",
+                boxSizing: "border-box",
+                background: "rgba(0,0,0,0.45)",
+                color: "#eaeaea",
+                border: "1px solid rgba(255,255,255,0.2)",
+                borderRadius: "6px",
+                padding: "10px",
+                fontFamily: "monospace",
+                fontSize: "12px",
+                resize: "vertical",
+              },
+            })
+          )
+        : (loaded.sections || []).map((sec) => {
+            const entries = (sec.entries || []).filter((ent) => {
+              if (!q) return true;
+              return (
+                sec.name.toLowerCase().includes(q) ||
+                ent.key.toLowerCase().includes(q) ||
+                (ent.description || "").toLowerCase().includes(q)
+              );
+            });
+            if (entries.length === 0) return null;
+            return h(
+              DFL.DialogControlsSection,
+              { key: sec.name },
+              h(DFL.DialogControlsSectionHeader, null, `[${sec.name}]`),
+              entries.map((ent) => {
+                const draftKey = `${sec.name}::${ent.key}`;
+                const curVal = draftValues[draftKey] ?? ent.value;
+                const desc = [
+                  ent.description,
+                  ent.defaultValue ? `(Default: ${ent.defaultValue})` : null,
+                  ent.acceptableRange ? `[${ent.acceptableRange}]` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+
+                if (ent.controlType === "bool") {
+                  return h(DFL.ToggleField, {
+                    key: draftKey,
+                    label: ent.key,
+                    description: desc,
+                    checked: String(curVal).toLowerCase() === "true",
+                    onChange: (checked) =>
+                      setDraftValues((prev) => ({ ...prev, [draftKey]: checked ? "true" : "false" })),
+                  });
+                }
+                if (ent.controlType === "enum" && ent.options?.length > 0) {
+                  return h(DFL.DropdownItem, {
+                    key: draftKey,
+                    label: ent.key,
+                    description: desc,
+                    rgOptions: ent.options.map((opt) => ({ data: opt, label: opt })),
+                    selectedOption: curVal,
+                    onChange: (o) => setDraftValues((prev) => ({ ...prev, [draftKey]: o.data })),
+                  });
+                }
+                return h(
+                  DFL.Field,
+                  {
+                    key: draftKey,
+                    label: ent.key,
+                    description: desc,
+                    childrenLayout: "below",
+                    childrenContainerWidth: "max",
+                  },
+                  h(DFL.TextField, {
+                    value: String(curVal),
+                    onChange: (e) =>
+                      setDraftValues((prev) => ({ ...prev, [draftKey]: e?.target?.value ?? "" })),
+                    style: { width: "100%", boxSizing: "border-box" },
+                  })
+                );
+              })
+            );
+          }))
+  );
+}
+
+function LogViewerSection({ community, profile }) {
+  const DFL = window.DFL;
+  const { useState, useEffect, useCallback } = React;
+
+  const [logs, setLogs] = useState([]);
+  const [selectedPath, setSelectedPath] = useState("");
+  const [levelFilter, setLevelFilter] = useState("all");
+  const [maxLines, setMaxLines] = useState(300);
+  const [logData, setLogData] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const loadList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listLoaderLogs(community, profile);
+      if (res?.ok) {
+        const list = res.logs || [];
+        setLogs(list);
+        if (list.length > 0 && !list.some((l) => l.path === selectedPath)) {
+          setSelectedPath(list[0].path);
+        } else if (list.length === 0) {
+          setSelectedPath("");
+          setLogData(null);
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [community, profile, selectedPath]);
+
+  const loadLogContent = useCallback(async () => {
+    if (!selectedPath) {
+      setLogData(null);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await readLoaderLog(community, profile, selectedPath, maxLines, levelFilter);
+      if (res?.ok) {
+        setLogData(res);
+      } else {
+        toast("Log Read Error", res?.error || "Failed to read log");
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [community, profile, selectedPath, maxLines, levelFilter]);
+
+  useEffect(() => {
+    setSelectedPath("");
+    setLogData(null);
+    loadList();
+  }, [community, profile]);
+
+  useEffect(() => {
+    if (selectedPath) loadLogContent();
+  }, [selectedPath, maxLines, levelFilter, loadLogContent]);
+
+  return h(
+    React.Fragment,
+    null,
+    h(
+      DFL.DialogControlsSection,
+      null,
+      h(DFL.DialogControlsSectionHeader, null, `Loader Logs — ${profile}`),
+      logs.length === 0 && !loading
+        ? h(DFL.Field, {
+            label: "No loader logs found",
+            description: "Launch the modded game at least once to generate BepInEx, MelonLoader, UE4SS, or Lovely logs.",
+            focusable: true,
+          })
+        : [
+            h(DFL.DropdownItem, {
+              key: "log-pick",
+              label: "Log File",
+              rgOptions: logs.map((l) => ({
+                data: l.path,
+                label: `${l.label} (${formatBytes(l.sizeBytes)})`,
+              })),
+              selectedOption: selectedPath,
+              onChange: (o) => setSelectedPath(o.data),
+            }),
+            h(DFL.DropdownItem, {
+              key: "log-level",
+              label: "Severity Filter",
+              rgOptions: [
+                { data: "all", label: "All Lines" },
+                { data: "warn", label: `Warnings & Errors (${(logData?.warnCount || 0) + (logData?.errorCount || 0)})` },
+                { data: "error", label: `Errors Only (${logData?.errorCount || 0})` },
+              ],
+              selectedOption: levelFilter,
+              onChange: (o) => setLevelFilter(o.data),
+            }),
+            h(DFL.DropdownItem, {
+              key: "log-lines",
+              label: "Tail Lines",
+              rgOptions: [
+                { data: 100, label: "Last 100 lines" },
+                { data: 300, label: "Last 300 lines" },
+                { data: 600, label: "Last 600 lines" },
+                { data: 1200, label: "Last 1200 lines" },
+              ],
+              selectedOption: maxLines,
+              onChange: (o) => setMaxLines(Number(o.data)),
+            }),
+            h(
+              DFL.Field,
+              {
+                key: "log-actions",
+                label: logData
+                  ? `${logData.errorCount} errors, ${logData.warnCount} warnings in tail`
+                  : "Actions",
+                childrenContainerWidth: "fixed",
+              },
+              h(
+                DFL.Focusable,
+                {
+                  "flow-children": "horizontal",
+                  style: { display: "flex", gap: "8px" },
+                },
+                h(
+                  DFL.DialogButton,
+                  {
+                    className: "dt-btn-auto",
+                    style: { width: "auto" },
+                    disabled: loading,
+                    onClick: () => {
+                      loadList();
+                      loadLogContent();
+                    },
+                  },
+                  loading ? "Loading..." : "Refresh"
+                ),
+                logData?.content &&
+                  h(
+                    DFL.DialogButton,
+                    {
+                      className: "dt-btn-auto",
+                      style: { width: "auto" },
+                      onClick: async () => {
+                        const ok = await copyText(logData.content);
+                        toast(ok ? "Log tail copied" : "Copy failed");
+                      },
+                    },
+                    "Copy Tail"
+                  )
+              )
+            ),
+          ]
+    ),
+    logData &&
+      h(
+        DFL.DialogControlsSection,
+        null,
+        h(
+          "pre",
+          {
+            className: "dt-pre-box",
+            style: { maxHeight: "52vh", fontSize: "11px", lineHeight: 1.35 },
+          },
+          logData.content || "(No lines matched the selected filter)"
+        )
+      )
+  );
+}
+
+function LogsTab({ community, gameState }) {
+  const profile = gameState?.activeProfile || "Default";
+
+  return h(
+    ScrollBody,
+    null,
+    h(LogViewerSection, { community, profile })
+  );
+}
+
+// --- 09_tab_settings.js ---
+function SettingsTab({ boot, community, gameState, uiPrefs, busy, runTask, onFullReload, onUpdateUiPrefs }) {
+  const DFL = window.DFL;
+  const [storage, setStorage] = React.useState(null);
+  const [loadingStorage, setLoadingStorage] = React.useState(false);
+
   const candidates = boot?.dataDirCandidates || [];
   const showThumbs = uiPrefs?.showThumbnails ?? true;
   const viewMode = uiPrefs?.viewMode || "list";
+  const autoSync = uiPrefs?.autoSyncOnProfileSwitch ?? false;
+  const showConfigEditor = uiPrefs?.showConfigEditor ?? false;
+  const profile = gameState?.activeProfile || "Default";
+
+  const loadStorage = React.useCallback(async () => {
+    if (!community) {
+      setStorage(null);
+      return;
+    }
+    setLoadingStorage(true);
+    try {
+      const res = await getStorageStats(community);
+      if (res?.ok) setStorage(res);
+    } finally {
+      setLoadingStorage(false);
+    }
+  }, [community]);
+
+  React.useEffect(() => {
+    loadStorage();
+  }, [loadStorage]);
 
   return h(
     ScrollBody,
@@ -1753,7 +2886,7 @@ function SettingsTab({ boot, community, uiPrefs, busy, runTask, onFullReload, on
     h(
       DFL.DialogControlsSection,
       null,
-      h(DFL.DialogControlsSectionHeader, null, "Display & Layout"),
+      h(DFL.DialogControlsSectionHeader, null, "Display & Behavior"),
       h(DFL.ToggleField, {
         label: "Show Mod Thumbnails",
         description: "Show package icons in the mod browser and installed list",
@@ -1768,8 +2901,100 @@ function SettingsTab({ boot, community, uiPrefs, busy, runTask, onFullReload, on
         ],
         selectedOption: viewMode,
         onChange: (o) => onUpdateUiPrefs({ viewMode: o.data }),
+      }),
+      h(DFL.ToggleField, {
+        label: "Auto-Sync Steam Launch Args on Profile Switch",
+        description: "Automatically update Steam launch options & proxy shims whenever you switch profiles",
+        checked: autoSync,
+        onChange: (val) => onUpdateUiPrefs({ autoSyncOnProfileSwitch: val }),
+      })
+      h(DFL.Field, {
+        label: "DeckyThunder Version",
+        description: `v${boot?.pluginVersion || "0.3.0"}`,
+        focusable: true,
       })
     ),
+
+    community &&
+      h(
+        DFL.DialogControlsSection,
+        null,
+        h(DFL.DialogControlsSectionHeader, null, "Advanced"),
+        h(DFL.ToggleField, {
+          label: "Show Mod Config Editor",
+          description: "Enable structured/raw editing of mod config files (.cfg, .ini, .toml, .json, etc.)",
+          checked: showConfigEditor,
+          onChange: (val) => onUpdateUiPrefs({ showConfigEditor: val }),
+        })
+      ),
+
+    community && showConfigEditor && h(ConfigEditorSection, { community, profile, busy, runTask }),
+
+    community &&
+      h(
+        DFL.DialogControlsSection,
+        null,
+        h(DFL.DialogControlsSectionHeader, null, "Disk Usage & Cache Cleanup"),
+        h(DFL.Field, {
+          label: "Package Cache Usage",
+          description: loadingStorage
+            ? "Calculating..."
+            : storage
+            ? `${formatBytes(storage.totalCacheBytes)} total • ${storage.unusedCacheCount} unused version(s) (${formatBytes(storage.unusedCacheBytes)} reclaimable)`
+            : "Press Refresh to calculate",
+          childrenContainerWidth: "fixed",
+        },
+        h(
+          DFL.Focusable,
+          {
+            "flow-children": "horizontal",
+            style: { display: "flex", gap: "8px" },
+          },
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              style: { width: "auto" },
+              disabled: !!busy || loadingStorage,
+              onClick: loadStorage,
+            },
+            "Refresh"
+          ),
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              style: { width: "auto" },
+              disabled: !!busy || !storage || storage.unusedCacheCount === 0,
+              onClick: () =>
+                confirmAction(
+                  "Clean Unused Cache",
+                  `Delete ${storage.unusedCacheCount} cached package version(s) not used by any profile to free ${formatBytes(storage.unusedCacheBytes)}?`,
+                  "Clean Cache",
+                  () =>
+                    runTask("clean-cache", async () => {
+                      const r = await cleanUnusedCache(community);
+                      if (!r.ok) throw new Error(r.error);
+                      toast(
+                        "Cache Cleaned",
+                        `Removed ${r.removedCount} package version(s), freed ${formatBytes(r.reclaimedBytes)}`
+                      );
+                      await loadStorage();
+                    })
+                ),
+            },
+            busy === "clean-cache" ? "Cleaning..." : "Clean Unused"
+          )
+        )),
+        storage?.profiles?.length > 0 &&
+          h(DFL.Field, {
+            label: `Profiles Total: ${formatBytes(storage.totalProfileBytes)}`,
+            description: storage.profiles
+              .map((p) => `${p.name}: ${formatBytes(p.sizeBytes)}`)
+              .join(" • "),
+            focusable: true,
+          })
+      ),
 
     h(
       DFL.DialogControlsSection,
@@ -1867,6 +3092,7 @@ function SettingsTab({ boot, community, uiPrefs, busy, runTask, onFullReload, on
   );
 }
 
+// --- 10_manager.js ---
 function FullManagerPage() {
   const DFL = window.DFL;
   const { useState, useEffect, useCallback } = React;
@@ -1874,19 +3100,27 @@ function FullManagerPage() {
   const [boot, setBoot] = useState(null);
   const [community, setCommunity] = useState("");
   const [gameState, setGameState] = useState(null);
-  const [uiPrefs, setUiPrefsState] = useState({ showThumbnails: true, viewMode: "list" });
+  const [uiPrefs, setUiPrefsState] = useState({
+    showThumbnails: true,
+    viewMode: "list",
+    autoSyncOnProfileSwitch: false,
+    includeDeprecated: false,
+    showConfigEditor: false,
+  });
   const [tab, setTab] = useState("installed");
   const [busy, setBusy] = useState("");
+  const [progress, setProgress] = useState(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   const loadAll = useCallback(async (requestedCommunity = null) => {
     const b = await getBootstrap();
     setBoot(b);
     if (!b || !b.ok) return;
-    if (b.uiPrefs) setUiPrefsState(b.uiPrefs);
+    if (b.uiPrefs) setUiPrefsState((prev) => ({ ...prev, ...b.uiPrefs }));
     const chosen = requestedCommunity || b.activeCommunity || (b.games[0]?.community ?? "");
     setCommunity(chosen);
     if (chosen) {
-      const gs = await getGameState(chosen);
+      const gs = await getGameState(chosen, false);
       setGameState(gs);
     } else {
       setGameState(null);
@@ -1897,6 +3131,84 @@ function FullManagerPage() {
     loadAll();
   }, [loadAll]);
 
+  // Poll backend operation progress while a long-running task is active
+  useEffect(() => {
+    if (!busy) {
+      setProgress(null);
+      return;
+    }
+    const isLongOp =
+      busy.startsWith("inst-") ||
+      busy.startsWith("upd-") ||
+      busy === "update-all" ||
+      busy === "import-code" ||
+      busy === "import-file" ||
+      busy === "install-loader-pack";
+    if (!isLongOp) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await getOperationProgress();
+        if (!cancelled && res?.ok && (res.active || res.message)) {
+          setProgress(res);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    poll();
+    const timer = setInterval(poll, 450);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [busy]);
+
+  const handleCheckUpdates = useCallback(
+    async (forceRefresh = false) => {
+      if (!community) return;
+      setCheckingUpdates(true);
+      try {
+        const res = await checkGameUpdates(community, forceRefresh);
+        if (res?.ok) {
+          setGameState((prev) => {
+            if (!prev || prev.community !== community) return prev;
+            const updMap = res.updates || {};
+            const nextMods = (prev.mods || []).map((m) => ({
+              ...m,
+              latestVersion: updMap[m.name] || m.latestVersion,
+              hasUpdate: Boolean(updMap[m.name]),
+            }));
+            return {
+              ...prev,
+              mods: nextMods,
+              updatesCount: res.updatesCount ?? Object.keys(updMap).length,
+              updatesChecked: res.checked ?? true,
+              recommendedLoaderPack: res.recommendedLoaderPack || prev.recommendedLoaderPack,
+            };
+          });
+          if (forceRefresh) {
+            toast(
+              "Update Check Complete",
+              res.updatesCount ? `${res.updatesCount} update(s) available` : "All mods up to date"
+            );
+          }
+        }
+      } finally {
+        setCheckingUpdates(false);
+      }
+    },
+    [community]
+  );
+
+  // Run one non-blocking update check automatically when gameState loads without cached index
+  useEffect(() => {
+    if (gameState?.ok && !gameState.updatesChecked && !checkingUpdates) {
+      handleCheckUpdates(false);
+    }
+  }, [gameState?.community, gameState?.updatesChecked]);
+
   const runTask = async (tag, fn) => {
     setBusy(tag);
     try {
@@ -1905,6 +3217,7 @@ function FullManagerPage() {
       toast("DeckyThunder Error", String(e?.message || e));
     } finally {
       setBusy("");
+      setProgress(null);
     }
   };
 
@@ -1914,9 +3227,12 @@ function FullManagerPage() {
     try {
       const res = await setUiPrefs(
         patch.showThumbnails !== undefined ? patch.showThumbnails : null,
-        patch.viewMode !== undefined ? patch.viewMode : null
+        patch.viewMode !== undefined ? patch.viewMode : null,
+        patch.autoSyncOnProfileSwitch !== undefined ? patch.autoSyncOnProfileSwitch : null,
+        patch.includeDeprecated !== undefined ? patch.includeDeprecated : null,
+        patch.showConfigEditor !== undefined ? patch.showConfigEditor : null
       );
-      if (res?.ok && res.uiPrefs) setUiPrefsState(res.uiPrefs);
+      if (res?.ok && res.uiPrefs) setUiPrefsState((prev) => ({ ...prev, ...res.uiPrefs }));
     } catch {
       // keep optimistic UI state
     }
@@ -1968,7 +3284,11 @@ function FullManagerPage() {
           selectedOption: gameState?.activeProfile || "Default",
           onChange: (o) =>
             runTask("hdr-prof", async () => {
-              await selectProfile(community, o.data);
+              const r = await selectProfile(community, o.data);
+              if (!r.ok) throw new Error(r.error);
+              if (r.syncedLaunchOptions && r.appid) {
+                setSteamLaunchOptions(r.appid, r.syncedLaunchOptions);
+              }
               await loadAll(community);
             }),
         })
@@ -1995,6 +3315,7 @@ function FullManagerPage() {
     Screen,
     null,
     headerBar,
+    h(ProgressBanner, { progress }),
     h(
       "div",
       {
@@ -2022,6 +3343,8 @@ function FullManagerPage() {
               runTask,
               onRefresh: () => loadAll(community),
               onUpdateUiPrefs: handleUpdateUiPrefs,
+              checkingUpdates,
+              onCheckUpdates: handleCheckUpdates,
             }),
           },
           {
@@ -2041,6 +3364,7 @@ function FullManagerPage() {
             id: "profiles",
             title: "Profiles & Codes",
             content: h(ProfilesTab, {
+              boot,
               community,
               gameState,
               busy,
@@ -2049,11 +3373,20 @@ function FullManagerPage() {
             }),
           },
           {
+            id: "logs",
+            title: "Logs",
+            content: h(LogsTab, {
+              community,
+              gameState,
+            }),
+          },
+          {
             id: "settings",
             title: "Settings",
             content: h(SettingsTab, {
               boot,
               community,
+              gameState,
               uiPrefs,
               busy,
               runTask,
@@ -2067,6 +3400,7 @@ function FullManagerPage() {
   );
 }
 
+// --- 11_entry.js ---
 export default definePlugin(() => {
   routerHook.addRoute(FULL_ROUTE, FullManagerPage, { exact: true });
 

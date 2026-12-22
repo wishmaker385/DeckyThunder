@@ -1,9 +1,13 @@
 {
   "name": "decky-thunderstore",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "r2modman-compatible Thunderstore mod manager plugin for Decky Loader",
   "type": "module",
   "main": "dist/index.js",
+  "scripts": {
+    "build": "python3 scripts/build_frontend.py",
+    "test": "python3 -m unittest discover -s tests -v"
+  },
   "dependencies": {
     "@decky/api": "^1.1.3"
   }

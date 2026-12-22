@@ -162,3 +162,28 @@ def write_steam_launch_options(appid: str, launch_options: str) -> int:
         except Exception:
             continue
     return updated
+
+
+def read_steam_compat_tool(appid: str) -> str:
+    """Return configured Steam compatibility tool name (e.g. 'proton_9') for appid, if any."""
+    aid = str(appid)
+    for root in find_steam_roots():
+        cfg = os.path.join(root, "config", "config.vdf")
+        if not os.path.isfile(cfg):
+            continue
+        try:
+            data = _load_vdf_file(cfg)
+            mapping = (
+                data.get("InstallConfigStore", {})
+                .get("Software", {})
+                .get("Valve", {})
+                .get("Steam", {})
+                .get("CompatToolMapping", {})
+            )
+            if isinstance(mapping, dict):
+                entry = mapping.get(aid)
+                if isinstance(entry, dict) and entry.get("name"):
+                    return str(entry["name"])
+        except Exception:
+            continue
+    return ""

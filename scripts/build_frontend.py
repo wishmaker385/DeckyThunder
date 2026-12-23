@@ -193,6 +193,13 @@ def validate_js_balance(source: str) -> list[str]:
     for opener, oline in stack:
         errors.append(f"Unclosed '{opener}' from line {oline}")
 
+    # Catch common missing comma between adjacent h(...) / JSX-style calls (e.g. "})\n  h(")
+    for m in re.finditer(r"(\}|\)|\])\s*\r?\n\s*(h\s*\(|[A-Za-z_$][A-Za-z0-9_$]*\s*&&\s*h\s*\()", source):
+        ln_no = source.count("\n", 0, m.start()) + 1
+        snippet = source[m.start() : m.end()].replace("\n", "\\n").strip()
+        # Allow legitimate "return\nh(" or ") ?\n h(" or ":\n h(" - only flag closing token directly followed by h(
+        errors.append(f"Possible missing comma before '{snippet}' at line {ln_no}")
+
     # Check duplicate top-level function / const declarations
     seen_funcs: dict[str, int] = {}
     for ln_no, ln in enumerate(source.splitlines(), start=1):

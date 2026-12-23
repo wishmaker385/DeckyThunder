@@ -8,12 +8,14 @@ function InstalledModsTab({
   onUpdateUiPrefs,
   checkingUpdates,
   onCheckUpdates,
+  onQueueChanged,
 }) {
   const DFL = window.DFL;
   const [filter, setFilter] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("all");
 
   const mods = gameState?.mods || [];
+  const gbMods = gameState?.gbMods || [];
   const profile = gameState?.activeProfile || "Default";
   const updatesCount = gameState?.updatesCount ?? mods.filter((m) => m.hasUpdate).length;
   const updatesChecked = gameState?.updatesChecked ?? false;
@@ -447,6 +449,109 @@ function InstalledModsTab({
               renderModActions(m, false)
             )
           )
-    )
+    ),
+
+    gbMods.length > 0 &&
+      h(
+        DFL.DialogControlsSection,
+        null,
+        h(DFL.DialogControlsSectionHeader, null, `GameBanana Mods (${gbMods.length}) — local to this profile`),
+        gbMods.map((gm) =>
+          h(
+            DFL.Field,
+            {
+              key: `gb-${gm.modId}`,
+              label: h(
+                "div",
+                { style: { display: "flex", alignItems: "center", gap: "10px" } },
+                showThumbs && h(ModThumbnail, { src: gm.icon, alt: gm.name, size: 42 }),
+                h("span", null, `[GB] ${gm.name}${gm.version ? ` v${gm.version}` : ""}`)
+              ),
+              description: `by ${gm.authorName || "Unknown"} • ${gm.filename} (${gm.fileCount || 0} files)`,
+              childrenContainerWidth: "fixed",
+            },
+            h(
+              DFL.Focusable,
+              {
+                "flow-children": "horizontal",
+                style: { display: "flex", alignItems: "center", gap: "8px" },
+              },
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  disabled: !!busy,
+                  style: { width: "auto", minWidth: "78px" },
+                  onClick: () =>
+                    showGameBananaDetails({
+                      community,
+                      profile,
+                      modId: gm.modId,
+                      onInstallFile: async (mid, fid, name, fname, fsize) => {
+                        const r = await gbQueueInstall(community, profile, mid, fid, name, fname, fsize || 0);
+                        if (!r?.ok) {
+                          toast("Queue Failed", r?.error || "Unknown error");
+                          return;
+                        }
+                        toast(r.alreadyQueued ? "Already in Queue" : "Added to Queue", `${name} (${fname})`);
+                        await onQueueChanged?.();
+                      },
+                      onManualExtract: (mid, fid, name, fname) =>
+                        runTask(`gb-stage-${mid}`, async () => {
+                          toast("Downloading to Inspect...", fname);
+                          const staged = await gbStageInspect(community, profile, mid, fid);
+                          if (!staged?.ok) throw new Error(staged?.error || "Failed to inspect archive");
+                          showManualExtract({
+                            community,
+                            profile,
+                            staged,
+                            onInstalled: () => onRefresh(),
+                          });
+                        }),
+                    }),
+                },
+                "Details"
+              ),
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  disabled: !!busy,
+                  style: { width: "auto", minWidth: "92px", color: gm.enabled ? "#a4d007" : "#bbb" },
+                  onClick: () =>
+                    runTask(`gb-tog-${gm.modId}`, async () => {
+                      const r = await gbToggleMod(community, profile, gm.modId, !gm.enabled);
+                      if (!r.ok) throw new Error(r.error);
+                      await onRefresh();
+                    }),
+                },
+                gm.enabled ? "Enabled" : "Disabled"
+              ),
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  disabled: !!busy,
+                  style: { width: "auto", minWidth: "84px" },
+                  onClick: () =>
+                    confirmAction(
+                      "Remove GameBanana Mod",
+                      `Remove ${gm.name} from profile "${profile}"? User config files will be preserved.`,
+                      "Remove",
+                      () =>
+                        runTask(`gb-rm-${gm.modId}`, async () => {
+                          const r = await gbUninstallMod(community, profile, gm.modId);
+                          if (!r.ok) throw new Error(r.error);
+                          toast("GameBanana Mod Removed", gm.name);
+                          await onRefresh();
+                        })
+                    ),
+                },
+                "Remove"
+              )
+            )
+          )
+        )
+      )
   );
 }

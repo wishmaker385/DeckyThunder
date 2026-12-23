@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "description": "Data-driven routing rules for GameBanana .zip archives that use mod/framework-specific asset directories. Users can add or override rules locally without modifying plugin files by creating gamebanana_rules.local.json in Decky's DeckyThunder settings directory.",
+  "rules": [
+    {
+      "id": "brc-crewboom-character",
+      "label": "CrewBoom Character Bundle",
+      "communities": ["bomb-rush-cyberfunk"],
+      "loaders": ["bepinex", "bepinex-il2cpp"],
+      "matchExtensions": [".cbb"],
+      "includeSiblingExtensions": [".json"],
+      "excludeFilenames": ["manifest.json"],
+      "targetDir": "BepInEx/config/CrewBoom",
+      "toggleMode": "old",
+      "excludeFromExportExtensions": [".cbb", ".cbb.old"],
+      "preserveConfig": false,
+      "notes": "Requires SoftGoat-CrewBoom installed in the active profile. Routes .cbb bundles and matching sibling .json files into BepInEx/config/CrewBoom/."
+    }
+  ]
+}

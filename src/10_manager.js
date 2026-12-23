@@ -11,11 +11,14 @@ function FullManagerPage() {
     autoSyncOnProfileSwitch: false,
     includeDeprecated: false,
     showConfigEditor: false,
+    gbMaxConcurrentDownloads: 2,
   });
   const [tab, setTab] = useState("installed");
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState(null);
+  const [queueState, setQueueState] = useState({ jobs: [], activeCount: 0, queuedCount: 0, totalSpeedBps: 0, maxConcurrency: 2 });
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const prevCompletedCountRef = React.useRef(0);
 
   const loadAll = useCallback(async (requestedCommunity = null) => {
     const b = await getBootstrap();
@@ -36,6 +39,36 @@ function FullManagerPage() {
     loadAll();
   }, [loadAll]);
 
+  const refreshQueue = useCallback(async () => {
+    try {
+      const res = await getDownloadQueue();
+      if (res?.ok) {
+        setQueueState(res);
+        const completed = (res.jobs || []).filter((j) => j.status === "completed").length;
+        if (completed > prevCompletedCountRef.current && community) {
+          prevCompletedCountRef.current = completed;
+          const gs = await getGameState(community, false);
+          if (gs?.ok) setGameState(gs);
+        } else if (completed < prevCompletedCountRef.current) {
+          prevCompletedCountRef.current = completed;
+        }
+      }
+    } catch {
+      // ignore transient queue poll errors
+    }
+  }, [community]);
+
+  useEffect(() => {
+    refreshQueue();
+  }, [refreshQueue]);
+
+  useEffect(() => {
+    const hasPending = (queueState?.activeCount || 0) > 0 || (queueState?.queuedCount || 0) > 0;
+    if (!hasPending && tab !== "downloads") return;
+    const timer = setInterval(refreshQueue, hasPending ? 1000 : 3000);
+    return () => clearInterval(timer);
+  }, [queueState?.activeCount, queueState?.queuedCount, tab, refreshQueue]);
+
   // Poll backend operation progress while a long-running task is active
   useEffect(() => {
     if (!busy) {
@@ -44,6 +77,8 @@ function FullManagerPage() {
     }
     const isLongOp =
       busy.startsWith("inst-") ||
+      busy.startsWith("gb-inst-") ||
+      busy.startsWith("gb-stage-") ||
       busy.startsWith("upd-") ||
       busy === "update-all" ||
       busy === "import-code" ||
@@ -135,7 +170,8 @@ function FullManagerPage() {
         patch.viewMode !== undefined ? patch.viewMode : null,
         patch.autoSyncOnProfileSwitch !== undefined ? patch.autoSyncOnProfileSwitch : null,
         patch.includeDeprecated !== undefined ? patch.includeDeprecated : null,
-        patch.showConfigEditor !== undefined ? patch.showConfigEditor : null
+        patch.showConfigEditor !== undefined ? patch.showConfigEditor : null,
+        patch.gbMaxConcurrentDownloads !== undefined ? patch.gbMaxConcurrentDownloads : null
       );
       if (res?.ok && res.uiPrefs) setUiPrefsState((prev) => ({ ...prev, ...res.uiPrefs }));
     } catch {
@@ -221,6 +257,10 @@ function FullManagerPage() {
     null,
     headerBar,
     h(ProgressBanner, { progress }),
+    h(QueueSummaryBar, {
+      queueState,
+      onOpenDownloads: () => setTab("downloads"),
+    }),
     h(
       "div",
       {
@@ -239,7 +279,7 @@ function FullManagerPage() {
         tabs: [
           {
             id: "installed",
-            title: `Installed (${gameState?.mods?.length || 0})`,
+            title: `Installed (${(gameState?.mods?.length || 0) + (gameState?.gbMods?.length || 0)})`,
             content: h(InstalledModsTab, {
               community,
               gameState,
@@ -250,11 +290,12 @@ function FullManagerPage() {
               onUpdateUiPrefs: handleUpdateUiPrefs,
               checkingUpdates,
               onCheckUpdates: handleCheckUpdates,
+              onQueueChanged: refreshQueue,
             }),
           },
           {
             id: "browse",
-            title: "Browse Thunderstore",
+            title: "Browse Mods",
             content: h(BrowseTab, {
               community,
               gameState,
@@ -262,6 +303,20 @@ function FullManagerPage() {
               busy,
               runTask,
               onRefresh: () => loadAll(community),
+              onUpdateUiPrefs: handleUpdateUiPrefs,
+              onQueueChanged: refreshQueue,
+            }),
+          },
+          {
+            id: "downloads",
+            title:
+              (queueState?.activeCount || 0) + (queueState?.queuedCount || 0) > 0
+                ? `Downloads (${(queueState.activeCount || 0) + (queueState.queuedCount || 0)})`
+                : "Downloads",
+            content: h(DownloadsTab, {
+              queueState,
+              uiPrefs,
+              onQueueAction: refreshQueue,
               onUpdateUiPrefs: handleUpdateUiPrefs,
             }),
           },

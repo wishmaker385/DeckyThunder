@@ -32,8 +32,12 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
   - One-click **Enable All / Disable All** buttons (keeps modloader pack active while toggling plugins), **Update All**, and per-mod **Update** buttons (preserving enabled/disabled state, with partial-failure resilience).
   - **Details** modal showing package README, dependencies, reverse dependents, and a **version picker** to install/switch to older releases.
   - Reverse-dependency-aware **Uninstall** confirmation with optional cleanup of unused dependencies (preserving user config files and ReturnOfModding cache folders).
-- **Browse Thunderstore Tab:**
-  - Search packages (with Enter or automatic debounced search), sort (`Most Downloaded`, `Highest Rated`, `Recently Updated`, `Name`), filter by game-specific **Categories** and package state (`All`, `Installed`, `Updates Available`, `Pinned`), plus **Include Deprecated** and **NSFW** toggles.
+- **Browse Mods Tab (`Thunderstore` & `GameBanana` Beta):**
+  - Switch between **Thunderstore** (full `r2modman` parity) and **GameBanana (Beta, `.zip` only)**.
+  - **Thunderstore:** Search packages (with Enter or automatic debounced search), sort (`Most Downloaded`, `Highest Rated`, `Recently Updated`, `Name`), filter by game-specific **Categories** and package state (`All`, `Installed`, `Updates Available`, `Pinned`), plus **Include Deprecated** and **NSFW** toggles.
+  - **GameBanana (Beta):** Auto-matches Steam game names (with a manual **Link / Change Game** picker), paginates via API v11 (`Mod/Index` + `Util/Search/Results` + categories), renders cleaned HTML descriptions and a multi-file **File Picker modal** (`.zip` supported; `.7z`/`.rar` flagged clearly), streams downloads into a **background Download Queue** (default 2 simultaneous downloads, configurable 1–3, with HTTP `Range` resume, `Retry-After` backoff, live speed, cancel & retry), routes known asset formats via **`data/gamebanana_rules.json`**, provides a **Manual...** extraction picker (previewing archive contents, README, and destination presets inside the profile or game directory for unknown layouts), and tracks mods separately in `_state/decky_thunder/gamebanana.json` so `mods.yml` / `r2modman` stay clean. Share-code/`.r2z` exports warn when GameBanana mods are skipped.
+- **Downloads Tab:**
+  - Live queue showing active and queued GameBanana downloads with per-job progress bars, transfer speed, **Cancel**, **Retry**, **Clear Finished**, and configurable simultaneous download limit (`1`–`3`, default `2`).
   - **Details** modal with README and **version selector**, alongside parallel-downloaded recursive dependency resolution that never downgrades already-installed higher versions and reports live **progress** for large installs/imports.
   - **List View** and controller-navigable **Grid View** with **Show/Hide Mod Thumbnails** toggle (persisted across sessions).
 - **Profiles & Codes Tab:**
@@ -62,7 +66,7 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 ## Installation
 
 ### Option 1: From GitHub Releases (Recommended)
-1. Download **`DeckyThunder-v0.3.0.zip`** from the [Releases page](https://github.com/wishmaker385/DeckyThunder/releases).
+1. Download **`DeckyThunder-v0.4.0.zip`** from the [Releases page](https://github.com/wishmaker385/DeckyThunder/releases).
 2. In Steam Game Mode, open **Decky -> Settings (gear icon) -> Developer** (enable Developer Mode if needed) and choose **Install Plugin from ZIP** (or paste the release ZIP URL into **Install Plugin from URL**).
 3. Restart Decky Loader or your Steam session if prompted, then open **DeckyThunder** in the Quick Access Menu (`...`).
 
@@ -70,7 +74,7 @@ Browse Thunderstore mods, manage profiles and share codes, auto-update outdated 
 1. Copy the plugin directory to Decky's plugins folder (requiring root ownership for `flags: ["root"]`):
    ```bash
    sudo mkdir -p ~/homebrew/plugins/decky-thunderstore
-   sudo cp -r plugin.json package.json main.py py_modules dist README.md docs ~/homebrew/plugins/decky-thunderstore/
+   sudo cp -r plugin.json package.json main.py py_modules data dist README.md docs ~/homebrew/plugins/decky-thunderstore/
    sudo chown -R root:root ~/homebrew/plugins/decky-thunderstore
    ```
 2. Restart Decky Loader:
@@ -93,13 +97,18 @@ decky-thunderstore/
 │   └── build_frontend.py       # Zero-dependency frontend bundler + JS validator
 ├── dist/
 │   └── index.js                # Built QAM sidebar + full-screen tabbed UI (/decky-thunder)
+├── data/
+│   └── gamebanana_rules.json   # Data-driven GameBanana archive routing rules
 ├── py_modules/
-│   ├── utils.py                # Safe paths, user chown, atomic writes, HTTP/TLS, YAML & VDF parsers
+│   ├── utils.py                # Safe paths, user chown, atomic writes, HTTP/TLS, resumable downloads, YAML & VDF parsers
 │   ├── steam_library.py        # Steam libraryfolders.vdf, appmanifest_*.acf, CompatToolMapping & localconfig.vdf I/O
 │   ├── ecosystem.py            # Thunderstore schema/dev/latest cache, AppID mapping & loader pack lookup
 │   ├── r2_store.py             # r2modmanPlus-local discovery, profiles & mods.yml CRUD
 │   ├── thunderstore.py         # Package index cache, filters, package details, dependency resolver & share codes
-│   ├── installer.py            # Parallel downloader, multi-loader deployer, clone/rename, orphans, cache cleanup & .r2z
+│   ├── gamebanana.py           # GameBanana API v11 client, game matching, HTML->text & streaming downloads (Beta)
+│   ├── gb_rules.py             # GameBanana JSON routing rules loader, local override merger & matcher
+│   ├── download_queue.py       # Bounded concurrent download queue with progress, speed, cancel & retry
+│   ├── installer.py            # Parallel downloader, multi-loader deployer, rule-driven & manual GB install, clone/rename, orphans, cache cleanup & .r2z
 │   ├── launcher.py             # Multi-loader proxy shim sync, Proton check & Steam launch option builder
 │   ├── config_editor.py        # Loader-aware config discovery & comment-preserving BepInEx .cfg editor
 │   └── logs.py                 # Loader log discovery, tailing & severity filtering
@@ -120,6 +129,61 @@ python3 scripts/build_frontend.py
 # Run Python unit tests
 python3 -m unittest discover -s tests -v
 ```
+
+---
+
+## GameBanana Routing Rules (`data/gamebanana_rules.json`)
+
+Unlike Thunderstore, GameBanana `.zip` archives often contain community-framework assets (e.g., CrewBoom `.cbb` characters) that must be placed inside a specific folder rather than `BepInEx/plugins/`. DeckyThunder handles these with a **data-driven JSON ruleset** instead of hardcoding game-specific logic:
+
+- **Bundled rules:** [`data/gamebanana_rules.json`](data/gamebanana_rules.json) (PRs welcome for additional games/frameworks!).
+- **Local user overrides (survives plugin updates):** Create `gamebanana_rules.local.json` inside Decky's `DeckyThunder` settings directory (typically `~/homebrew/settings/DeckyThunder/gamebanana_rules.local.json`). Rules in `gamebanana_rules.local.json` run **before** bundled rules and replace any bundled rule sharing the same `id`.
+- **Fallback for unknown layouts:** Any `.zip` file on GameBanana also offers a **`Manual...`** button in the file picker so users can inspect its contents + bundled README and extract it to a preset or custom folder inside the profile or game directory (still tracked for removal).
+
+### Rule Schema
+
+```json
+{
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "id": "brc-crewboom-character",
+      "label": "CrewBoom Character Bundle",
+      "communities": ["bomb-rush-cyberfunk"],
+      "loaders": ["bepinex", "bepinex-il2cpp"],
+      "matchExtensions": [".cbb"],
+      "includeSiblingExtensions": [".json"],
+      "excludeFilenames": ["manifest.json"],
+      "targetDir": "BepInEx/config/CrewBoom",
+      "toggleMode": "old",
+      "excludeFromExportExtensions": [".cbb", ".cbb.old"],
+      "preserveConfig": false,
+      "notes": "Requires SoftGoat-CrewBoom installed in the active profile."
+    }
+  ]
+}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `id` | Yes | Unique rule identifier (matching `id` in `gamebanana_rules.local.json` overrides the bundled rule). |
+| `label` | No | Friendly name shown in the Manual Extract preview banner. |
+| `communities` | No | Thunderstore community slug(s) this rule applies to (empty = any game). |
+| `loaders` | No | Package loader(s) this rule applies to (e.g. `bepinex`, `melonloader`, `shimloader`, `lovely`, `return-of-modding`). |
+| `matchExtensions` | Yes | File extension(s) that trigger this rule (e.g. `[".cbb"]`). |
+| `includeSiblingExtensions` | No | Companion files in the same directory with matching basename stem to copy alongside matched files (e.g. `[".json"]`). |
+| `excludeFilenames` | No | Lowercase filenames ignored during matching/copying (e.g. `["manifest.json"]`). |
+| `targetDir` | Yes | Relative destination folder inside the active profile (no `..` traversal allowed). |
+| `toggleMode` | No | Toggle strategy (`"old"` appends/removes `.old` on `matchExtensions`). |
+| `excludeFromExportExtensions` | No | Extensions excluded when packing `BepInEx/config/` into Thunderstore `.r2z` share codes. |
+| `preserveConfig` | No | Set `false` so uninstalling the GameBanana mod removes its files inside `config/` (other mods' files are never touched). |
+| `notes` | No | Helpful contributor/user note (e.g., required dependency mod). |
+
+### Contributing a New Rule
+To request or submit a rule for a game/mod, open an issue or PR adding an entry to `data/gamebanana_rules.json` with:
+1. The game's Thunderstore community slug and active loader.
+2. Example GameBanana mod URL(s) and their `.zip` structure.
+3. The exact destination folder expected by the game/framework mod (tested via `gamebanana_rules.local.json` if possible).
 
 ---
 

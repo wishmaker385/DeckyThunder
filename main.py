@@ -22,7 +22,10 @@ else:
     os.environ.pop("LD_LIBRARY_PATH", None)
 
 from py_modules.config_editor import list_config_files, read_config_file, save_config_file
+from py_modules.download_queue import DownloadJob, DownloadQueueManager
 from py_modules.ecosystem import EcosystemRegistry
+from py_modules.gamebanana import GameBananaClient
+from py_modules.gb_rules import GameBananaRuleRegistry
 from py_modules.installer import ModInstaller
 from py_modules.launcher import (
     build_launch_info,
@@ -56,6 +59,10 @@ class Plugin:
 
     ecosystem: EcosystemRegistry
     ts_client: ThunderstoreClient
+    gb_client: GameBananaClient
+    gb_rules: GameBananaRuleRegistry
+    download_queue: DownloadQueueManager
+    _staged_gb: Dict[str, Dict[str, Any]]
     r2_store: R2Store
     installer: ModInstaller
     settings: Dict[str, Any]
@@ -87,6 +94,7 @@ class Plugin:
             "autoSyncOnProfileSwitch": bool(prefs.get("autoSyncOnProfileSwitch", False)),
             "includeDeprecated": bool(prefs.get("includeDeprecated", False)),
             "showConfigEditor": bool(prefs.get("showConfigEditor", False)),
+            "gbMaxConcurrentDownloads": max(1, min(int(prefs.get("gbMaxConcurrentDownloads", 2) or 2), 3)),
         }
 
     def _resolve_mod_icon(
@@ -110,6 +118,7 @@ class Plugin:
         auto_sync_on_profile_switch: Optional[bool] = None,
         include_deprecated: Optional[bool] = None,
         show_config_editor: Optional[bool] = None,
+        gb_max_concurrent_downloads: Optional[int] = None,
     ) -> Dict[str, Any]:
         prefs = self._load_ui_prefs()
         if show_thumbnails is not None:
@@ -122,6 +131,11 @@ class Plugin:
             prefs["includeDeprecated"] = bool(include_deprecated)
         if show_config_editor is not None:
             prefs["showConfigEditor"] = bool(show_config_editor)
+        if gb_max_concurrent_downloads is not None:
+            clamped = max(1, min(int(gb_max_concurrent_downloads), 3))
+            prefs["gbMaxConcurrentDownloads"] = clamped
+            if hasattr(self, "download_queue") and self.download_queue is not None:
+                self.download_queue.set_max_workers(clamped)
         self.settings["ui_prefs"] = prefs
         self._save_settings()
         return {"ok": True, "uiPrefs": prefs}
@@ -173,11 +187,21 @@ class Plugin:
         self._progress = {"active": False, "phase": "", "current": 0, "total": 0, "item": "", "message": ""}
         self.ecosystem = EcosystemRegistry(runtime_dir)
         self.ts_client = ThunderstoreClient(runtime_dir)
+        self.gb_client = GameBananaClient()
+        self.gb_rules = GameBananaRuleRegistry(
+            local_override_path=os.path.join(settings_dir, "gamebanana_rules.local.json")
+        )
+        self._staged_gb = {}
+        self.download_queue = DownloadQueueManager(
+            max_workers=self._load_ui_prefs().get("gbMaxConcurrentDownloads", 2)
+        )
         self.r2_store = R2Store(data_dir)
-        self.installer = ModInstaller(self.r2_store, self.ts_client, self.ecosystem)
+        self.installer = ModInstaller(self.r2_store, self.ts_client, self.ecosystem, gb_rules=self.gb_rules)
         decky.logger.info(f"DeckyThunder initialized (r2_data_dir={data_dir})")
 
     async def _unload(self) -> None:
+        if hasattr(self, "download_queue") and self.download_queue is not None:
+            self.download_queue.shutdown()
         decky.logger.info("DeckyThunder unloaded")
 
     async def get_bootstrap(self) -> Dict[str, Any]:
@@ -309,6 +333,8 @@ class Plugin:
                 compat_tool=compat_tool,
             )
             rec_pack = self.ecosystem.find_recommended_loader_pack(game_rec, packages_lookup=pkg_lookup)
+            gb_game = (self.settings.get("gamebanana_mappings") or {}).get(community)
+            gb_mods = self.installer.read_gb_mods(internal, active_profile)
             return {
                 "ok": True,
                 "community": community,
@@ -319,6 +345,8 @@ class Plugin:
                 "profiles": profiles,
                 "activeProfile": active_profile,
                 "mods": mods,
+                "gbGame": gb_game,
+                "gbMods": gb_mods,
                 "updatesCount": updates_count,
                 "updatesChecked": checked,
                 "recommendedLoaderPack": rec_pack,
@@ -840,6 +868,388 @@ class Plugin:
 
         try:
             return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ==================== GameBanana RPCs ====================
+
+    async def gb_match_game(self, community: str, query: Optional[str] = None) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            game_rec, _ = self._resolve_game_and_steam(community)
+            search_name = (query or "").strip() or game_rec["displayName"]
+            matches = self.gb_client.match_games(search_name)
+            auto_linked = None
+            mappings = self.settings.setdefault("gamebanana_mappings", {})
+            if not query and matches:
+                low_target = game_rec["displayName"].strip().lower()
+                exact = next((m for m in matches if m["name"].strip().lower() == low_target), None)
+                if exact or len(matches) == 1:
+                    chosen = exact or matches[0]
+                    mappings[community] = chosen
+                    self._save_settings()
+                    auto_linked = chosen
+            return {
+                "ok": True,
+                "matches": matches,
+                "selected": auto_linked or mappings.get(community),
+                "autoLinked": bool(auto_linked),
+            }
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def gb_set_game_mapping(
+        self, community: str, game_id: Optional[int], game_name: str = "", icon_url: str = ""
+    ) -> Dict[str, Any]:
+        mappings = self.settings.setdefault("gamebanana_mappings", {})
+        if not game_id:
+            mappings.pop(community, None)
+            self._save_settings()
+            return {"ok": True, "selected": None}
+        entry = {"gameId": int(game_id), "name": str(game_name or f"Game {game_id}"), "iconUrl": str(icon_url or "")}
+        mappings[community] = entry
+        self._save_settings()
+        return {"ok": True, "selected": entry}
+
+    async def gb_browse_mods(
+        self,
+        community: str,
+        profile_name: str,
+        query: str = "",
+        sort_by: str = "downloads",
+        category_id: str = "",
+        page: int = 1,
+        page_size: int = 18,
+        show_nsfw: bool = False,
+    ) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            game_rec, _ = self._resolve_game_and_steam(community)
+            mapping = (self.settings.get("gamebanana_mappings") or {}).get(community)
+            if not mapping or not mapping.get("gameId"):
+                return {"ok": True, "needsLink": True, "items": [], "categories": [], "total": 0, "page": 1, "totalPages": 1}
+            gid = int(mapping["gameId"])
+            inst_map = self.installer.get_gb_installed_map(game_rec["internalFolderName"], profile_name)
+            cats = []
+            try:
+                cats = self.gb_client.get_categories(gid)
+            except Exception:
+                pass
+            res = self.gb_client.search_mods(
+                gid,
+                query=query,
+                sort_by=sort_by,
+                category_id=category_id,
+                page=page,
+                page_size=page_size,
+                show_nsfw=show_nsfw,
+                installed_map=inst_map,
+            )
+            return {"ok": True, "needsLink": False, "gbGame": mapping, "categories": cats, **res}
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def gb_get_mod_details(self, community: str, profile_name: str, mod_id: int) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            game_rec, _ = self._resolve_game_and_steam(community)
+            inst_map = self.installer.get_gb_installed_map(game_rec["internalFolderName"], profile_name)
+            detail = self.gb_client.get_mod_detail(int(mod_id), installed_entry=inst_map.get(str(mod_id)))
+            return {"ok": True, **detail}
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def gb_install_mod(
+        self, community: str, profile_name: str, mod_id: int, file_id: int
+    ) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            import tempfile
+            game_rec, _ = self._resolve_game_and_steam(community)
+            self._set_progress(True, "download", 0, 1, f"GB-{mod_id}", "Fetching GameBanana file metadata...")
+            try:
+                detail = self.gb_client.get_mod_detail(int(mod_id))
+                file_entry = next((f for f in detail["files"] if int(f["fileId"]) == int(file_id)), None)
+                if not file_entry:
+                    raise ValueError(f"File {file_id} not found on GameBanana mod {mod_id}")
+                if not file_entry.get("isZip"):
+                    raise ValueError(
+                        f"'{file_entry.get('filename')}' is not a .zip archive. GameBanana MVP currently supports .zip files only."
+                    )
+
+                fname = file_entry["filename"]
+                expected = int(file_entry.get("fileSize") or 0)
+
+                def _dl_prog(done: int, total: int) -> None:
+                    eff_total = total or expected
+                    done_mb = done / (1024 * 1024)
+                    if eff_total > 0:
+                        tot_mb = eff_total / (1024 * 1024)
+                        pct = min(100, int(done * 100 / eff_total))
+                        self._set_progress(
+                            True,
+                            "download",
+                            done,
+                            eff_total,
+                            detail["name"],
+                            f"Downloading {fname}: {done_mb:.1f} / {tot_mb:.1f} MB ({pct}%)",
+                        )
+                    else:
+                        self._set_progress(
+                            True,
+                            "download",
+                            1,
+                            2,
+                            detail["name"],
+                            f"Downloading {fname}: {done_mb:.1f} MB...",
+                        )
+
+                tmp_parent = ensure_dir(os.path.join(self.r2_store.cache_dir(game_rec["internalFolderName"]), ".gb_tmp"))
+                with tempfile.TemporaryDirectory(prefix="dl_", dir=tmp_parent) as dl_dir:
+                    zip_path = os.path.join(dl_dir, "archive.zip")
+                    self._set_progress(True, "download", 0, max(1, expected), detail["name"], f"Downloading {fname}...")
+                    self.gb_client.download_file_to_path(file_entry["downloadUrl"], zip_path, progress_cb=_dl_prog)
+                    self._set_progress(True, "deploy", 1, 1, detail["name"], f"Extracting & installing {detail['name']}...")
+                    return self.installer.install_gamebanana_zip(
+                        game_rec, profile_name, detail, file_entry, zip_path=zip_path
+                    )
+            finally:
+                self._set_progress(False, "done", 0, 0, "", "")
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            decky.logger.exception("gb_install_mod failed")
+            return {"ok": False, "error": str(e)}
+
+    async def gb_toggle_mod(
+        self, community: str, profile_name: str, mod_id: int, enabled: bool
+    ) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            game_rec, steam_game = self._resolve_game_and_steam(community)
+            gdir = resolve_game_install_dir(game_rec, steam_game)
+            return self.installer.toggle_gamebanana_mod(game_rec, profile_name, int(mod_id), bool(enabled), game_dir=gdir)
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def gb_uninstall_mod(self, community: str, profile_name: str, mod_id: int) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            game_rec, steam_game = self._resolve_game_and_steam(community)
+            gdir = resolve_game_install_dir(game_rec, steam_game)
+            return self.installer.uninstall_gamebanana_mod(game_rec, profile_name, int(mod_id), game_dir=gdir)
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def gb_get_rules(self) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "rules": self.gb_rules.list_rules(),
+            "localOverridePath": self.gb_rules.local_override_path,
+        }
+
+    async def gb_stage_inspect(
+        self, community: str, profile_name: str, mod_id: int, file_id: int
+    ) -> Dict[str, Any]:
+        """Download a GameBanana .zip to a staging path and inspect its contents for manual extraction."""
+        def _work() -> Dict[str, Any]:
+            import uuid
+
+            game_rec, steam_game = self._resolve_game_and_steam(community)
+            gdir = resolve_game_install_dir(game_rec, steam_game)
+            self._set_progress(True, "download", 0, 1, f"GB-{mod_id}", "Fetching file metadata...")
+            try:
+                detail = self.gb_client.get_mod_detail(int(mod_id))
+                file_entry = next((f for f in detail["files"] if int(f["fileId"]) == int(file_id)), None)
+                if not file_entry:
+                    raise ValueError(f"File {file_id} not found on GameBanana mod {mod_id}")
+                if not file_entry.get("isZip"):
+                    raise ValueError(f"'{file_entry.get('filename')}' is not a .zip archive.")
+
+                fname = file_entry["filename"]
+                expected = int(file_entry.get("fileSize") or 0)
+                stage_dir = ensure_dir(os.path.join(self.r2_store.cache_dir(game_rec["internalFolderName"]), ".gb_tmp"))
+                token = uuid.uuid4().hex
+                zip_path = os.path.join(stage_dir, f"manual_{token}.zip")
+
+                def _prog(done: int, total: int) -> None:
+                    eff = total or expected
+                    dm = done / (1024 * 1024)
+                    if eff > 0:
+                        tm = eff / (1024 * 1024)
+                        pct = min(100, int(done * 100 / eff))
+                        self._set_progress(True, "download", done, eff, detail["name"], f"Downloading {fname}: {dm:.1f}/{tm:.1f} MB ({pct}%)")
+                    else:
+                        self._set_progress(True, "download", 1, 2, detail["name"], f"Downloading {fname}: {dm:.1f} MB...")
+
+                self.gb_client.download_file_to_path(file_entry["downloadUrl"], zip_path, progress_cb=_prog)
+                info = self.installer.inspect_gamebanana_zip(game_rec, profile_name, zip_path, game_dir=gdir)
+                self._staged_gb[token] = {
+                    "zipPath": zip_path,
+                    "community": community,
+                    "profileName": profile_name,
+                    "detail": detail,
+                    "fileEntry": file_entry,
+                }
+                return {
+                    "ok": True,
+                    "token": token,
+                    "modName": detail["name"],
+                    "filename": fname,
+                    **info,
+                }
+            finally:
+                self._set_progress(False, "done", 0, 0, "", "")
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            decky.logger.exception("gb_stage_inspect failed")
+            return {"ok": False, "error": str(e)}
+
+    async def gb_commit_manual_install(
+        self,
+        community: str,
+        profile_name: str,
+        token: str,
+        target_mode: str = "profile",
+        target_rel_path: str = "",
+        unwrap_top_dir: bool = True,
+    ) -> Dict[str, Any]:
+        def _work() -> Dict[str, Any]:
+            staged = self._staged_gb.pop(str(token), None)
+            if not staged:
+                raise ValueError("Staged archive expired or not found")
+            zip_path = staged["zipPath"]
+            try:
+                game_rec, steam_game = self._resolve_game_and_steam(community)
+                gdir = resolve_game_install_dir(game_rec, steam_game)
+                return self.installer.install_gamebanana_manual(
+                    game_rec,
+                    profile_name,
+                    staged["detail"],
+                    staged["fileEntry"],
+                    zip_path=zip_path,
+                    target_mode=target_mode,
+                    target_rel_path=target_rel_path,
+                    unwrap_top_dir=bool(unwrap_top_dir),
+                    game_dir=gdir,
+                )
+            finally:
+                if os.path.isfile(zip_path):
+                    try:
+                        os.unlink(zip_path)
+                    except OSError:
+                        pass
+
+        try:
+            return await asyncio.to_thread(_work)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def gb_discard_staged(self, token: str) -> Dict[str, Any]:
+        staged = self._staged_gb.pop(str(token), None)
+        if staged and os.path.isfile(staged["zipPath"]):
+            try:
+                os.unlink(staged["zipPath"])
+            except OSError:
+                pass
+        return {"ok": True}
+
+    # ==================== Background Download Queue RPCs ====================
+
+    def _run_gb_job(self, job: DownloadJob) -> None:
+        import tempfile
+
+        game_rec, _ = self._resolve_game_and_steam(job.community)
+        detail = self.gb_client.get_mod_detail(int(job.mod_id or 0))
+        file_entry = next((f for f in detail["files"] if int(f["fileId"]) == int(job.file_id or 0)), None)
+        if not file_entry:
+            raise ValueError(f"File {job.file_id} not found on GameBanana mod {job.mod_id}")
+        if not file_entry.get("isZip"):
+            raise ValueError(
+                f"'{file_entry.get('filename')}' is not a .zip archive. Only .zip files are supported."
+            )
+
+        job.title = str(detail.get("name") or job.title)
+        job.subtitle = str(file_entry.get("filename") or job.subtitle)
+        expected = int(file_entry.get("fileSize") or 0)
+        if expected > 0:
+            job.total_bytes = expected
+
+        tmp_parent = ensure_dir(os.path.join(self.r2_store.cache_dir(game_rec["internalFolderName"]), ".gb_tmp"))
+        with tempfile.TemporaryDirectory(prefix="dl_", dir=tmp_parent) as dl_dir:
+            zip_path = os.path.join(dl_dir, "archive.zip")
+            self.gb_client.download_file_to_path(
+                file_entry["downloadUrl"],
+                zip_path,
+                progress_cb=job.update_download_progress,
+                cancel_event=job.cancel_event,
+            )
+            if job.cancel_event.is_set():
+                return
+            job.status = "installing"
+            job.speed_bps = 0.0
+            job.message = "Extracting & installing..."
+            self.installer.install_gamebanana_zip(
+                game_rec, job.profile_name, detail, file_entry, zip_path=zip_path
+            )
+
+    async def gb_queue_install(
+        self,
+        community: str,
+        profile_name: str,
+        mod_id: int,
+        file_id: int,
+        title: str = "",
+        filename: str = "",
+        file_size: int = 0,
+    ) -> Dict[str, Any]:
+        try:
+            job, already_queued = self.download_queue.enqueue(
+                source="gamebanana",
+                community=community,
+                profile_name=profile_name,
+                title=title or f"GameBanana Mod {mod_id}",
+                subtitle=filename,
+                mod_id=int(mod_id),
+                file_id=int(file_id),
+                total_bytes=int(file_size or 0),
+                runner=self._run_gb_job,
+            )
+            return {"ok": True, "job": job, "alreadyQueued": already_queued}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def get_download_queue(self) -> Dict[str, Any]:
+        return {"ok": True, **self.download_queue.snapshot()}
+
+    async def cancel_download_job(self, job_id: str) -> Dict[str, Any]:
+        try:
+            return {"ok": True, "job": self.download_queue.cancel(job_id)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def retry_download_job(self, job_id: str) -> Dict[str, Any]:
+        try:
+            return {"ok": True, "job": self.download_queue.retry(job_id)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    async def clear_finished_downloads(self) -> Dict[str, Any]:
+        try:
+            removed = self.download_queue.clear_finished()
+            return {"ok": True, "removed": removed}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 

@@ -146,6 +146,9 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh, boot }) {
                       r.sizeBytes
                     )}) — compatible with r2modman`,
                     value: r.code,
+                    warnings: r.skippedGameBanana
+                      ? [`${r.skippedGameBanana} GameBanana mod(s) are not included in Thunderstore share codes.`]
+                      : [],
                   });
                 }),
             },
@@ -166,6 +169,9 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh, boot }) {
                     title: `Local Backup Saved: ${activeProfile}`,
                     subtitle: `${r.modCount} mods, ${r.configCount} config files (${formatBytes(r.sizeBytes)})`,
                     value: r.filePath,
+                    warnings: r.skippedGameBanana
+                      ? [`${r.skippedGameBanana} GameBanana mod(s) are not included in .r2z exports.`]
+                      : [],
                   });
                 }),
             },

@@ -8,6 +8,7 @@ function SettingsTab({ boot, community, gameState, uiPrefs, busy, runTask, onFul
   const viewMode = uiPrefs?.viewMode || "list";
   const autoSync = uiPrefs?.autoSyncOnProfileSwitch ?? false;
   const showConfigEditor = uiPrefs?.showConfigEditor ?? false;
+  const gbConcurrent = uiPrefs?.gbMaxConcurrentDownloads ?? 2;
   const profile = gameState?.activeProfile || "Default";
 
   const loadStorage = React.useCallback(async () => {
@@ -55,10 +56,21 @@ function SettingsTab({ boot, community, gameState, uiPrefs, busy, runTask, onFul
         description: "Automatically update Steam launch options & proxy shims whenever you switch profiles",
         checked: autoSync,
         onChange: (val) => onUpdateUiPrefs({ autoSyncOnProfileSwitch: val }),
-      })
+      }),
+      h(DFL.DropdownItem, {
+        label: "Simultaneous GameBanana Downloads",
+        description: "Keep at 2 to avoid rate limits (429) while speeding up slow GameBanana mirrors.",
+        rgOptions: [
+          { data: 1, label: "1 at a time (Safest)" },
+          { data: 2, label: "2 at a time (Balanced — Default)" },
+          { data: 3, label: "3 at a time (Faster)" },
+        ],
+        selectedOption: gbConcurrent,
+        onChange: (o) => onUpdateUiPrefs({ gbMaxConcurrentDownloads: Number(o.data) }),
+      }),
       h(DFL.Field, {
         label: "DeckyThunder Version",
-        description: `v${boot?.pluginVersion || "0.3.0"}`,
+        description: `v${boot?.pluginVersion || "0.4.0"}`,
         focusable: true,
       })
     ),

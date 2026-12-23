@@ -56,6 +56,22 @@ const listLoaderLogs = callable("list_loader_logs");
 const readLoaderLog = callable("read_loader_log");
 const getStorageStats = callable("get_storage_stats");
 const cleanUnusedCache = callable("clean_unused_cache");
+const gbMatchGame = callable("gb_match_game");
+const gbSetGameMapping = callable("gb_set_game_mapping");
+const gbBrowseMods = callable("gb_browse_mods");
+const gbGetModDetails = callable("gb_get_mod_details");
+const gbInstallMod = callable("gb_install_mod");
+const gbToggleMod = callable("gb_toggle_mod");
+const gbUninstallMod = callable("gb_uninstall_mod");
+const gbGetRules = callable("gb_get_rules");
+const gbStageInspect = callable("gb_stage_inspect");
+const gbCommitManualInstall = callable("gb_commit_manual_install");
+const gbDiscardStaged = callable("gb_discard_staged");
+const gbQueueInstall = callable("gb_queue_install");
+const getDownloadQueue = callable("get_download_queue");
+const cancelDownloadJob = callable("cancel_download_job");
+const retryDownloadJob = callable("retry_download_job");
+const clearFinishedDownloads = callable("clear_finished_downloads");
 const prepareLaunch = callable("prepare_launch");
 const applySteamLaunch = callable("apply_steam_launch");
 const restoreSteamLaunch = callable("restore_steam_launch");
@@ -164,6 +180,14 @@ button.DialogButton.dt-btn-auto,
   user-select: text;
   overflow-y: auto;
   box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.dt-scroll-box.dt-focused,
+.dt-scroll-box:focus,
+.dt-scroll-box:focus-within {
+  border-color: #ffffff;
+  background: rgba(0, 0, 0, 0.62);
 }
 `;
 
@@ -264,6 +288,13 @@ function formatBytes(bytes) {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${bytes} B`;
+}
+
+function formatSpeed(bps) {
+  if (!bps || bps <= 0) return "";
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  if (bps >= 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+  return `${Math.round(bps)} B/s`;
 }
 
 function formatDownloads(n) {
@@ -468,6 +499,122 @@ function CodeDisplayModal({ title, subtitle, value, warnings = [], closeModal })
   );
 }
 
+function ScrollableTextBox({ text, maxHeight = "260px", fontSize = "12px", label = "" }) {
+  const DFL = window.DFL;
+  const boxRef = React.useRef(null);
+
+  const scrollBy = (delta) => {
+    const el = boxRef.current;
+    if (!el) return;
+    el.scrollTop = Math.max(0, el.scrollTop + delta);
+  };
+
+  // Steam GamepadUI direction codes: 0=UP, 1=DOWN, 2=LEFT, 3=RIGHT
+  const handleDirection = (e) => {
+    const el = boxRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight + 2) return;
+    const dir = e?.detail?.button;
+    if (dir === 0 && el.scrollTop > 0) {
+      scrollBy(-72);
+      e.preventDefault?.();
+      e.stopPropagation?.();
+    } else if (dir === 1 && el.scrollTop + el.clientHeight < el.scrollHeight - 2) {
+      scrollBy(72);
+      e.preventDefault?.();
+      e.stopPropagation?.();
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      scrollBy(56);
+    } else if (e.key === "ArrowUp") {
+      scrollBy(-56);
+    } else if (e.key === "PageDown") {
+      scrollBy(200);
+    } else if (e.key === "PageUp") {
+      scrollBy(-200);
+    }
+  };
+
+  return h(
+    "div",
+    { style: { display: "flex", flexDirection: "column", gap: "4px" } },
+    h(
+      "div",
+      { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+      label && h("div", { style: { fontSize: "12px", fontWeight: 700, opacity: 0.85 } }, label),
+      h(
+        "div",
+        { style: { fontSize: "11px", opacity: 0.6 } },
+        "Focus box & use D-pad / buttons to scroll"
+      )
+    ),
+    h(
+      DFL.Focusable,
+      {
+        className: "dt-scroll-box",
+        focusClassName: "dt-focused",
+        tabIndex: 0,
+        onGamepadDirection: handleDirection,
+        onKeyDown: handleKeyDown,
+        style: {
+          border: "1px solid rgba(255, 255, 255, 0.16)",
+          borderRadius: "6px",
+          background: "rgba(0, 0, 0, 0.45)",
+          outline: "none",
+          overflow: "hidden",
+        },
+      },
+      h(
+        "pre",
+        {
+          ref: boxRef,
+          style: {
+            maxHeight,
+            overflowY: "auto",
+            padding: "10px",
+            margin: 0,
+            fontSize,
+            fontFamily: "monospace",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+            userSelect: "text",
+            lineHeight: 1.45,
+            boxSizing: "border-box",
+          },
+        },
+        text
+      )
+    ),
+    h(
+      DFL.Focusable,
+      {
+        "flow-children": "horizontal",
+        style: { display: "flex", gap: "8px", justifyContent: "flex-end" },
+      },
+      h(
+        DFL.DialogButton,
+        {
+          className: "dt-btn-auto",
+          style: { width: "auto", padding: "3px 12px", fontSize: "11px" },
+          onClick: () => scrollBy(-180),
+        },
+        "Scroll Up"
+      ),
+      h(
+        DFL.DialogButton,
+        {
+          className: "dt-btn-auto",
+          style: { width: "auto", padding: "3px 12px", fontSize: "11px" },
+          onClick: () => scrollBy(180),
+        },
+        "Scroll Down"
+      )
+    )
+  );
+}
+
 function ModDetailsModal({ community, profile, fullName, onInstallVersion, closeModal }) {
   const DFL = window.DFL;
   const [detail, setDetail] = React.useState(null);
@@ -580,12 +727,12 @@ function ModDetailsModal({ community, profile, fullName, onInstallVersion, close
                   dependents.join(", ")
                 ),
               detail.readme
-                ? h(
-                    "div",
-                    null,
-                    h("div", { style: { fontSize: "12px", fontWeight: 700, marginBottom: "4px", opacity: 0.8 } }, "README"),
-                    h("pre", { className: "dt-pre-box", style: { maxHeight: "220px", fontSize: "11px" } }, detail.readme)
-                  )
+                ? h(ScrollableTextBox, {
+                    label: "README",
+                    text: detail.readme,
+                    maxHeight: "260px",
+                    fontSize: "11px",
+                  })
                 : h(
                     "div",
                     { style: { fontSize: "12px", opacity: 0.65 } },
@@ -693,6 +840,442 @@ function UninstallConfirmModal({ mod, profile, impact, onConfirm, closeModal }) 
   );
 }
 
+function GameBananaGameLinkModal({ community, displayName, currentGame, onLinked, closeModal }) {
+  const DFL = window.DFL;
+  const [searchText, setSearchText] = React.useState(displayName || "");
+  const [matches, setMatches] = React.useState([]);
+  const [loading, setLoading] = React.useState(false);
+  const [err, setErr] = React.useState("");
+
+  const runSearch = React.useCallback(
+    async (q = null) => {
+      setLoading(true);
+      setErr("");
+      try {
+        const res = await gbMatchGame(community, q);
+        if (!res?.ok) throw new Error(res?.error || "Search failed");
+        setMatches(res.matches || []);
+      } catch (e) {
+        setErr(String(e?.message || e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [community]
+  );
+
+  React.useEffect(() => {
+    runSearch(displayName || "");
+  }, []);
+
+  return h(
+    DFL.ModalRoot,
+    { onCancel: closeModal, closeModal },
+    h(
+      "div",
+      { style: { minWidth: "460px", maxWidth: "680px", maxHeight: "72vh", display: "flex", flexDirection: "column", gap: "10px" } },
+      h("div", { style: { fontSize: "18px", fontWeight: 700 } }, `Link GameBanana Game — ${displayName}`),
+      currentGame &&
+        h(
+          "div",
+          { style: { fontSize: "12px", opacity: 0.78 } },
+          `Currently linked: ${currentGame.name} (ID ${currentGame.gameId})`
+        ),
+      h(
+        DFL.Focusable,
+        {
+          "flow-children": "horizontal",
+          style: { display: "flex", gap: "8px", alignItems: "center" },
+        },
+        h(
+          "div",
+          { className: "dt-search-wrap" },
+          h(DFL.TextField, {
+            value: searchText,
+            placeholder: "Search GameBanana game name...",
+            onChange: (e) => setSearchText(e?.target?.value ?? ""),
+            style: { width: "100%", boxSizing: "border-box" },
+          })
+        ),
+        h(
+          DFL.DialogButton,
+          {
+            className: "dt-btn-auto",
+            style: { width: "auto" },
+            disabled: loading,
+            onClick: () => runSearch(searchText),
+          },
+          loading ? "Searching..." : "Search"
+        )
+      ),
+      err && h("div", { className: "dt-warning-banner" }, err),
+      h(
+        "div",
+        { style: { overflowY: "auto", maxHeight: "40vh", display: "flex", flexDirection: "column", gap: "8px" } },
+        !loading && matches.length === 0 && h("div", { style: { opacity: 0.75, fontSize: "13px" } }, "No matching GameBanana games found."),
+        matches.map((m) =>
+          h(
+            DFL.Focusable,
+            {
+              key: m.gameId,
+              className: "dt-card",
+              focusClassName: "dt-focused",
+              style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: "8px 12px" },
+            },
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 } },
+              m.iconUrl && h(ModThumbnail, { src: m.iconUrl, alt: m.name, size: 36 }),
+              h(
+                "div",
+                { style: { minWidth: 0 } },
+                h("div", { style: { fontWeight: 600, fontSize: "14px" } }, m.name),
+                h("div", { style: { fontSize: "11px", opacity: 0.7 } }, `ID ${m.gameId}`)
+              )
+            ),
+            h(
+              DFL.DialogButton,
+              {
+                className: "dt-btn-auto",
+                style: { width: "auto" },
+                onClick: async () => {
+                  const res = await gbSetGameMapping(community, m.gameId, m.name, m.iconUrl || "");
+                  if (!res?.ok) {
+                    toast("Link Failed", res?.error || "Unknown error");
+                    return;
+                  }
+                  toast("GameBanana Linked", `${displayName} -> ${m.name}`);
+                  closeModal?.();
+                  onLinked?.(res.selected);
+                },
+              },
+              currentGame?.gameId === m.gameId ? "Linked" : "Select"
+            )
+          )
+        )
+      ),
+      h(
+        DFL.Focusable,
+        { "flow-children": "horizontal", style: { display: "flex", justifyContent: "flex-end", gap: "8px" } },
+        h(DFL.DialogButton, { className: "dt-btn-auto", style: { width: "auto" }, onClick: closeModal }, "Close")
+      )
+    )
+  );
+}
+
+function ManualExtractModal({ community, profile, staged, onInstalled, closeModal }) {
+  const DFL = window.DFL;
+  const presets = staged?.presets || [{ label: "Profile Root", targetMode: "profile", targetRelPath: "" }];
+  const [presetIdx, setPresetIdx] = React.useState(0);
+  const [customRel, setCustomRel] = React.useState(presets[0]?.targetRelPath || "");
+  const [unwrapTop, setUnwrapTop] = React.useState(true);
+  const [committing, setCommitting] = React.useState(false);
+  const committedRef = React.useRef(false);
+
+  const selectedPreset = presets[presetIdx] || presets[0];
+
+  const handleCancel = () => {
+    if (!committedRef.current && staged?.token) {
+      gbDiscardStaged(staged.token).catch(() => {});
+    }
+    closeModal?.();
+  };
+
+  const handleInstall = async () => {
+    setCommitting(true);
+    try {
+      const res = await gbCommitManualInstall(
+        community,
+        profile,
+        staged.token,
+        selectedPreset.targetMode || "profile",
+        customRel,
+        unwrapTop
+      );
+      if (!res?.ok) throw new Error(res?.error || "Manual extraction failed");
+      committedRef.current = true;
+      toast("Installed Manually", `${staged.modName} (${res.filesInstalled} files)`);
+      closeModal?.();
+      await onInstalled?.(res);
+    } catch (e) {
+      toast("Extract Failed", String(e?.message || e));
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const entries = staged?.entries || [];
+
+  return h(
+    DFL.ModalRoot,
+    { onCancel: handleCancel, closeModal: handleCancel },
+    h(
+      "div",
+      { style: { minWidth: "540px", maxWidth: "760px", maxHeight: "78vh", display: "flex", flexDirection: "column", gap: "10px" } },
+      h("div", { style: { fontSize: "18px", fontWeight: 700 } }, `Manual Extract — ${staged?.modName || staged?.filename}`),
+      h(
+        "div",
+        { style: { fontSize: "12px", opacity: 0.78 } },
+        `${staged?.filename} • ${staged?.totalFiles || 0} files (${formatBytes(staged?.totalBytes || 0)})`
+      ),
+      staged?.matchedRule
+        ? h(
+            "div",
+            { className: "dt-info-banner", style: { margin: 0 } },
+            `Matched rule: ${staged.matchedRule.label} -> ${staged.matchedRule.targetDir}`
+          )
+        : h(
+            "div",
+            { className: "dt-warning-banner", style: { margin: 0 } },
+            "No JSON routing rule matched this archive. Choose the destination folder below (check the README if included)."
+          ),
+      h(DFL.DropdownItem, {
+        label: "Destination Preset",
+        rgOptions: presets.map((p, idx) => ({ data: idx, label: p.label })),
+        selectedOption: presetIdx,
+        onChange: (o) => {
+          const i = Number(o.data);
+          setPresetIdx(i);
+          setCustomRel(presets[i]?.targetRelPath || "");
+        },
+      }),
+      h(
+        DFL.Field,
+        {
+          label: `Target Subfolder (relative to ${selectedPreset.targetMode === "game" ? "Game Dir" : "Profile Dir"})`,
+          childrenLayout: "below",
+          childrenContainerWidth: "max",
+        },
+        h(DFL.TextField, {
+          value: customRel,
+          placeholder: "e.g. BepInEx/config/CrewBoom (leave blank for root)",
+          onChange: (e) => setCustomRel(e?.target?.value ?? ""),
+          style: { width: "100%", boxSizing: "border-box" },
+        })
+      ),
+      h(DFL.ToggleField, {
+        label: "Strip single top-level wrapper folder",
+        description: "Unwraps archives like MyMod_v1/... into the destination directly.",
+        checked: unwrapTop,
+        onChange: setUnwrapTop,
+      }),
+      h(
+        "div",
+        { style: { overflowY: "auto", maxHeight: "34vh", display: "flex", flexDirection: "column", gap: "8px" } },
+        h(ScrollableTextBox, {
+          label: `Archive Contents (${entries.length}${staged?.totalFiles > entries.length ? ` of ${staged.totalFiles}` : ""})`,
+          text: entries.join("\n") || "(empty)",
+          maxHeight: "140px",
+          fontSize: "11px",
+        }),
+        staged?.readme &&
+          h(ScrollableTextBox, {
+            label: "Bundled README",
+            text: staged.readme,
+            maxHeight: "160px",
+            fontSize: "11px",
+          })
+      ),
+      h(
+        DFL.Focusable,
+        { "flow-children": "horizontal", style: { display: "flex", gap: "10px", justifyContent: "flex-end" } },
+        h(DFL.DialogButton, { className: "dt-btn-auto", style: { width: "auto" }, disabled: committing, onClick: handleCancel }, "Cancel"),
+        h(
+          DFL.DialogButton,
+          { className: "dt-btn-auto", style: { width: "auto", color: "#a4d007" }, disabled: committing, onClick: handleInstall },
+          committing ? "Extracting..." : "Extract & Install"
+        )
+      )
+    )
+  );
+}
+
+function showManualExtract(opts) {
+  window.DFL.showModal(h(ManualExtractModal, opts));
+}
+
+function GameBananaDetailsModal({ community, profile, modId, onInstallFile, onManualExtract, closeModal }) {
+  const DFL = window.DFL;
+  const [detail, setDetail] = React.useState(null);
+  const [loading, setLoading] = React.useState(true);
+  const [err, setErr] = React.useState("");
+
+  React.useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setErr("");
+    gbGetModDetails(community, profile, modId)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res?.ok) throw new Error(res?.error || "Failed to load GameBanana mod");
+        setDetail(res);
+      })
+      .catch((e) => {
+        if (!cancelled) setErr(String(e?.message || e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [community, profile, modId]);
+
+  const files = detail?.files || [];
+
+  return h(
+    DFL.ModalRoot,
+    { onCancel: closeModal, closeModal },
+    h(
+      "div",
+      { style: { minWidth: "520px", maxWidth: "740px", maxHeight: "76vh", display: "flex", flexDirection: "column", gap: "10px" } },
+      loading
+        ? h("div", { style: { padding: "16px", opacity: 0.85 } }, "Loading GameBanana mod...")
+        : err
+        ? h("div", { className: "dt-warning-banner" }, err)
+        : detail && [
+            h(
+              "div",
+              { key: "hdr", style: { display: "flex", gap: "12px", alignItems: "center" } },
+              h(ModThumbnail, { src: detail.icon, alt: detail.name, size: 60 }),
+              h(
+                "div",
+                { style: { flex: 1, minWidth: 0 } },
+                h("div", { style: { fontSize: "19px", fontWeight: 700, wordBreak: "break-word" } }, detail.name),
+                h(
+                  "div",
+                  { style: { fontSize: "12px", opacity: 0.78, marginTop: "2px" } },
+                  `GameBanana • by ${detail.owner}${detail.version ? ` • v${detail.version}` : ""} • ${formatDownloads(detail.downloads)} DL • ${detail.likes} likes`
+                ),
+                h(
+                  "div",
+                  { style: { fontSize: "12px", opacity: 0.72, marginTop: "2px" } },
+                  [
+                    detail.category || null,
+                    detail.installed ? `Installed: ${detail.installedFile}` : "Not installed",
+                    detail.isObsolete ? "OBSOLETE" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" • ")
+                )
+              )
+            ),
+            h(
+              "div",
+              { key: "body", style: { overflowY: "auto", maxHeight: "48vh", display: "flex", flexDirection: "column", gap: "10px" } },
+              h(
+                "div",
+                null,
+                h("div", { style: { fontSize: "12px", fontWeight: 700, marginBottom: "6px", opacity: 0.85 } }, `Downloadable Files (${files.length})`),
+                files.length === 0
+                  ? h("div", { style: { fontSize: "12px", opacity: 0.7 } }, "No files attached to this submission.")
+                  : files.map((f) =>
+                      h(
+                        DFL.Focusable,
+                        {
+                          key: f.fileId,
+                          className: "dt-card",
+                          focusClassName: "dt-focused",
+                          style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: "8px 10px", marginBottom: "6px" },
+                        },
+                        h(
+                          "div",
+                          { style: { minWidth: 0, flex: 1 } },
+                          h("div", { style: { fontWeight: 600, fontSize: "13px", wordBreak: "break-word" } }, f.filename),
+                          h(
+                            "div",
+                            { style: { fontSize: "11px", opacity: 0.75, marginTop: "2px" } },
+                            [
+                              formatBytes(f.fileSize),
+                              f.version ? `v${f.version}` : null,
+                              f.isArchived ? "Archived" : null,
+                              !f.isZip ? "Unsupported (.7z/.rar — .zip only in MVP)" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" • ")
+                          ),
+                          f.description && h("div", { style: { fontSize: "11px", opacity: 0.7, marginTop: "2px" } }, f.description)
+                        ),
+                        h(
+                          DFL.Focusable,
+                          {
+                            "flow-children": "horizontal",
+                            style: { display: "flex", gap: "6px", flexShrink: 0 },
+                          },
+                          f.isZip &&
+                            onManualExtract &&
+                            h(
+                              DFL.DialogButton,
+                              {
+                                className: "dt-btn-auto",
+                                style: { width: "auto" },
+                                onClick: () => {
+                                  closeModal?.();
+                                  onManualExtract(detail.modId, f.fileId, detail.name, f.filename);
+                                },
+                              },
+                              "Manual..."
+                            ),
+                          h(
+                            DFL.DialogButton,
+                            {
+                              className: "dt-btn-auto",
+                              disabled: !f.isZip,
+                              style: { width: "auto", color: f.isZip ? "#66c0f4" : undefined },
+                              onClick: () => {
+                                closeModal?.();
+                                onInstallFile?.(detail.modId, f.fileId, detail.name, f.filename, f.fileSize || 0);
+                              },
+                            },
+                            !f.isZip
+                              ? "Non-ZIP"
+                              : detail.installedFileId === f.fileId
+                              ? "Re-queue"
+                              : "Add to Queue"
+                          )
+                        )
+                      )
+                    )
+              ),
+              detail.bodyText &&
+                h(ScrollableTextBox, {
+                  label: "Description",
+                  text: detail.bodyText,
+                  maxHeight: "240px",
+                  fontSize: "11px",
+                }),
+            ),
+          ],
+      h(
+        DFL.Focusable,
+        { "flow-children": "horizontal", style: { display: "flex", gap: "10px", justifyContent: "flex-end", marginTop: "4px" } },
+        detail?.profileUrl &&
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              style: { width: "auto" },
+              onClick: async () => {
+                const ok = await copyText(detail.profileUrl);
+                toast(ok ? "GameBanana URL copied" : detail.profileUrl);
+              },
+            },
+            "Copy Link"
+          ),
+        h(DFL.DialogButton, { className: "dt-btn-auto", style: { width: "auto" }, onClick: closeModal }, "Close")
+      )
+    )
+  );
+}
+
+function showGameBananaGameLink(opts) {
+  window.DFL.showModal(h(GameBananaGameLinkModal, opts));
+}
+
+function showGameBananaDetails(opts) {
+  window.DFL.showModal(h(GameBananaDetailsModal, opts));
+}
+
 function showTextInput(opts) {
   window.DFL.showModal(h(TextInputModal, opts));
 }
@@ -769,6 +1352,64 @@ function ProgressBanner({ progress }) {
   );
 }
 
+function QueueSummaryBar({ queueState, onOpenDownloads }) {
+  if (!queueState) return null;
+  const active = queueState.activeCount || 0;
+  const queued = queueState.queuedCount || 0;
+  if (active === 0 && queued === 0) return null;
+  const speedStr = formatSpeed(queueState.totalSpeedBps);
+  const activeJobs = (queueState.jobs || []).filter(
+    (j) => j.status === "downloading" || j.status === "installing"
+  );
+  const avgPct =
+    activeJobs.length > 0
+      ? Math.round(activeJobs.reduce((acc, j) => acc + (j.percent || 0), 0) / activeJobs.length)
+      : 0;
+  const summary = [
+    `${active} active`,
+    queued > 0 ? `${queued} queued` : null,
+    speedStr || null,
+    activeJobs.length === 1 ? `${activeJobs[0].title}: ${activeJobs[0].message}` : null,
+  ]
+    .filter(Boolean)
+    .join(" • ");
+
+  return h(
+    "div",
+    {
+      className: "dt-progress-bar",
+      style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", cursor: "pointer" },
+      onClick: onOpenDownloads,
+    },
+    h(
+      "div",
+      { style: { flex: 1, minWidth: 0 } },
+      h(
+        "div",
+        { style: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } },
+        `Downloads: ${summary}`
+      ),
+      h(
+        "div",
+        { className: "dt-progress-track" },
+        h("div", { className: "dt-progress-fill", style: { width: `${Math.max(4, avgPct)}%` } })
+      )
+    ),
+    h(
+      window.DFL.DialogButton,
+      {
+        className: "dt-btn-auto",
+        style: { width: "auto", padding: "4px 12px", fontSize: "12px" },
+        onClick: (e) => {
+          e?.stopPropagation?.();
+          onOpenDownloads?.();
+        },
+      },
+      "View Queue"
+    )
+  );
+}
+
 function WarningBanner({ text }) {
   if (!text) return null;
   return h("div", { className: "dt-warning-banner" }, text);
@@ -822,6 +1463,7 @@ function SidebarContent() {
   const [boot, setBoot] = useState(null);
   const [community, setCommunity] = useState("");
   const [gameState, setGameState] = useState(null);
+  const [queueState, setQueueState] = useState(null);
   const [busy, setBusy] = useState("");
 
   const loadAll = useCallback(async (requestedCommunity = null) => {
@@ -840,6 +1482,9 @@ function SidebarContent() {
 
   useEffect(() => {
     loadAll();
+    getDownloadQueue().then((r) => {
+      if (r?.ok) setQueueState(r);
+    }).catch(() => {});
   }, [loadAll]);
 
   const withBusy = async (label, fn) => {
@@ -1139,6 +1784,15 @@ function SidebarContent() {
           "Open Full Mod Manager"
         )
       ),
+      (queueState?.activeCount || 0) + (queueState?.queuedCount || 0) > 0 &&
+        h(
+          DFL.PanelSectionRow,
+          null,
+          h(DFL.Field, {
+            label: "Active Downloads",
+            description: `${queueState.activeCount || 0} active, ${queueState.queuedCount || 0} queued${queueState.totalSpeedBps ? ` (${formatSpeed(queueState.totalSpeedBps)})` : ""}`,
+          })
+        ),
       h(
         DFL.PanelSectionRow,
         null,
@@ -1152,7 +1806,7 @@ function SidebarContent() {
         null,
         h(DFL.Field, {
           label: "DeckyThunder Version",
-          description: `v${boot.pluginVersion || "0.3.0"}`,
+          description: `v${boot.pluginVersion || "0.4.0"}`,
         })
       )
     )
@@ -1170,12 +1824,14 @@ function InstalledModsTab({
   onUpdateUiPrefs,
   checkingUpdates,
   onCheckUpdates,
+  onQueueChanged,
 }) {
   const DFL = window.DFL;
   const [filter, setFilter] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("all");
 
   const mods = gameState?.mods || [];
+  const gbMods = gameState?.gbMods || [];
   const profile = gameState?.activeProfile || "Default";
   const updatesCount = gameState?.updatesCount ?? mods.filter((m) => m.hasUpdate).length;
   const updatesChecked = gameState?.updatesChecked ?? false;
@@ -1609,12 +2265,538 @@ function InstalledModsTab({
               renderModActions(m, false)
             )
           )
-    )
+    ),
+
+    gbMods.length > 0 &&
+      h(
+        DFL.DialogControlsSection,
+        null,
+        h(DFL.DialogControlsSectionHeader, null, `GameBanana Mods (${gbMods.length}) — local to this profile`),
+        gbMods.map((gm) =>
+          h(
+            DFL.Field,
+            {
+              key: `gb-${gm.modId}`,
+              label: h(
+                "div",
+                { style: { display: "flex", alignItems: "center", gap: "10px" } },
+                showThumbs && h(ModThumbnail, { src: gm.icon, alt: gm.name, size: 42 }),
+                h("span", null, `[GB] ${gm.name}${gm.version ? ` v${gm.version}` : ""}`)
+              ),
+              description: `by ${gm.authorName || "Unknown"} • ${gm.filename} (${gm.fileCount || 0} files)`,
+              childrenContainerWidth: "fixed",
+            },
+            h(
+              DFL.Focusable,
+              {
+                "flow-children": "horizontal",
+                style: { display: "flex", alignItems: "center", gap: "8px" },
+              },
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  disabled: !!busy,
+                  style: { width: "auto", minWidth: "78px" },
+                  onClick: () =>
+                    showGameBananaDetails({
+                      community,
+                      profile,
+                      modId: gm.modId,
+                      onInstallFile: async (mid, fid, name, fname, fsize) => {
+                        const r = await gbQueueInstall(community, profile, mid, fid, name, fname, fsize || 0);
+                        if (!r?.ok) {
+                          toast("Queue Failed", r?.error || "Unknown error");
+                          return;
+                        }
+                        toast(r.alreadyQueued ? "Already in Queue" : "Added to Queue", `${name} (${fname})`);
+                        await onQueueChanged?.();
+                      },
+                      onManualExtract: (mid, fid, name, fname) =>
+                        runTask(`gb-stage-${mid}`, async () => {
+                          toast("Downloading to Inspect...", fname);
+                          const staged = await gbStageInspect(community, profile, mid, fid);
+                          if (!staged?.ok) throw new Error(staged?.error || "Failed to inspect archive");
+                          showManualExtract({
+                            community,
+                            profile,
+                            staged,
+                            onInstalled: () => onRefresh(),
+                          });
+                        }),
+                    }),
+                },
+                "Details"
+              ),
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  disabled: !!busy,
+                  style: { width: "auto", minWidth: "92px", color: gm.enabled ? "#a4d007" : "#bbb" },
+                  onClick: () =>
+                    runTask(`gb-tog-${gm.modId}`, async () => {
+                      const r = await gbToggleMod(community, profile, gm.modId, !gm.enabled);
+                      if (!r.ok) throw new Error(r.error);
+                      await onRefresh();
+                    }),
+                },
+                gm.enabled ? "Enabled" : "Disabled"
+              ),
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  disabled: !!busy,
+                  style: { width: "auto", minWidth: "84px" },
+                  onClick: () =>
+                    confirmAction(
+                      "Remove GameBanana Mod",
+                      `Remove ${gm.name} from profile "${profile}"? User config files will be preserved.`,
+                      "Remove",
+                      () =>
+                        runTask(`gb-rm-${gm.modId}`, async () => {
+                          const r = await gbUninstallMod(community, profile, gm.modId);
+                          if (!r.ok) throw new Error(r.error);
+                          toast("GameBanana Mod Removed", gm.name);
+                          await onRefresh();
+                        })
+                    ),
+                },
+                "Remove"
+              )
+            )
+          )
+        )
+      )
   );
 }
 
 // --- 06_tab_browse.js ---
-function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, onUpdateUiPrefs }) {
+function GameBananaBrowseSection({ community, gameState, uiPrefs, busy, runTask, onRefresh, onUpdateUiPrefs, onQueueChanged }) {
+  const DFL = window.DFL;
+  const { useState, useEffect, useCallback } = React;
+  const profile = gameState?.activeProfile || "Default";
+  const showThumbs = uiPrefs?.showThumbnails ?? true;
+  const viewMode = uiPrefs?.viewMode || "list";
+
+  const [query, setQuery] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
+  const [sortBy, setSortBy] = useState("downloads");
+  const [categoryId, setCategoryId] = useState("");
+  const [showNsfw, setShowNsfw] = useState(false);
+  const [page, setPage] = useState(1);
+  const [gbGame, setGbGame] = useState(gameState?.gbGame || null);
+  const [catalog, setCatalog] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setGbGame(gameState?.gbGame || null);
+    setPage(1);
+    setCategoryId("");
+  }, [community, gameState?.gbGame?.gameId]);
+
+  const loadCatalog = useCallback(
+    async (targetPage = page, targetQuery = appliedQuery) => {
+      if (!community) return;
+      setLoading(true);
+      try {
+        const res = await gbBrowseMods(
+          community,
+          profile,
+          targetQuery,
+          sortBy,
+          categoryId,
+          targetPage,
+          viewMode === "grid" ? 18 : 15,
+          showNsfw
+        );
+        if (res?.ok && res.gbGame) setGbGame(res.gbGame);
+        setCatalog(res);
+      } catch (e) {
+        setCatalog({ ok: false, error: String(e) });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [community, profile, sortBy, categoryId, showNsfw, viewMode, page, appliedQuery]
+  );
+
+  // Auto-match once when switching to GameBanana on an unlinked game
+  useEffect(() => {
+    if (!community || gbGame?.gameId) return;
+    let cancelled = false;
+    setLoading(true);
+    gbMatchGame(community, null)
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.ok && res.selected) {
+          setGbGame(res.selected);
+        } else {
+          setCatalog({ ok: true, needsLink: true, items: [], categories: [], total: 0, page: 1, totalPages: 1 });
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [community, gbGame?.gameId]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (query !== appliedQuery) {
+        setPage(1);
+        setAppliedQuery(query);
+      }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [query, appliedQuery]);
+
+  useEffect(() => {
+    if (gbGame?.gameId) {
+      loadCatalog(page, appliedQuery);
+    }
+  }, [community, profile, gbGame?.gameId, sortBy, categoryId, showNsfw, viewMode, page, appliedQuery]);
+
+  const openLinkModal = () => {
+    showGameBananaGameLink({
+      community,
+      displayName: gameState?.displayName || community,
+      currentGame: gbGame,
+      onLinked: (selected) => {
+        setGbGame(selected);
+        setCategoryId("");
+        setPage(1);
+        onRefresh();
+      },
+    });
+  };
+
+  const openDetails = (item) => {
+    showGameBananaDetails({
+      community,
+      profile,
+      modId: item.modId,
+      onInstallFile: async (mid, fid, name, fname, fsize) => {
+        const r = await gbQueueInstall(community, profile, mid, fid, name, fname, fsize || 0);
+        if (!r?.ok) {
+          toast("Queue Failed", r?.error || "Unknown error");
+          return;
+        }
+        toast(
+          r.alreadyQueued ? "Already in Queue" : "Added to Download Queue",
+          `${name} (${fname})`
+        );
+        await onQueueChanged?.();
+      },
+      onManualExtract: (mid, fid, name, fname) =>
+        runTask(`gb-stage-${mid}`, async () => {
+          toast("Downloading to Inspect...", fname);
+          const staged = await gbStageInspect(community, profile, mid, fid);
+          if (!staged?.ok) throw new Error(staged?.error || "Failed to inspect archive");
+          showManualExtract({
+            community,
+            profile,
+            staged,
+            onInstalled: async () => {
+              await onRefresh();
+              await loadCatalog(page, appliedQuery);
+            },
+          });
+        }),
+    });
+  };
+
+  const items = catalog?.items || [];
+  const categories = catalog?.categories || [];
+
+  const renderActions = (item, compact = false) =>
+    h(
+      DFL.Focusable,
+      {
+        "flow-children": "horizontal",
+        style: { display: "flex", gap: "8px", alignItems: "center", width: compact ? "100%" : "auto" },
+      },
+      h(
+        DFL.DialogButton,
+        {
+          className: compact ? undefined : "dt-btn-auto",
+          disabled: !!busy,
+          style: compact ? { flex: "1 1 0", color: "#66c0f4" } : { width: "auto", minWidth: "128px", color: "#66c0f4" },
+          onClick: () => openDetails(item),
+        },
+        busy === `gb-inst-${item.modId}`
+          ? "Installing..."
+          : item.installed
+          ? "Files / Reinstall"
+          : "Details / Files"
+      )
+    );
+
+  return h(
+    React.Fragment,
+    null,
+    h(
+      DFL.DialogControlsSection,
+      null,
+      h(
+        DFL.Field,
+        {
+          label: gbGame ? `GameBanana Game: ${gbGame.name}` : "GameBanana Game Not Linked",
+          description: gbGame
+            ? `ID ${gbGame.gameId} — .zip installs are supported in MVP (.7z/.rar flagged in file picker)`
+            : "Link this Steam game to its GameBanana page to browse and install mods.",
+          childrenContainerWidth: "fixed",
+        },
+        h(
+          DFL.DialogButton,
+          {
+            className: "dt-btn-auto",
+            style: { width: "auto" },
+            disabled: !!busy,
+            onClick: openLinkModal,
+          },
+          gbGame ? "Change Game" : "Link Game"
+        )
+      ),
+      gbGame && [
+        h(
+          DFL.Field,
+          {
+            key: "gb-search",
+            label: "Search GameBanana",
+            childrenLayout: "below",
+            childrenContainerWidth: "max",
+          },
+          h(
+            DFL.Focusable,
+            {
+              "flow-children": "horizontal",
+              style: { display: "flex", gap: "8px", width: "100%", alignItems: "center" },
+            },
+            h(
+              "div",
+              { className: "dt-search-wrap", style: { flex: "1 1 0%", minWidth: "180px" } },
+              h(DFL.TextField, {
+                value: query,
+                placeholder: "Search GameBanana mods...",
+                onChange: (e) => setQuery(e?.target?.value ?? ""),
+                onKeyDown: (e) => {
+                  if (e.key === "Enter") {
+                    setPage(1);
+                    setAppliedQuery(query);
+                  }
+                },
+                style: { width: "100%", boxSizing: "border-box" },
+              })
+            ),
+            h(
+              DFL.DialogButton,
+              {
+                className: "dt-btn-auto",
+                style: { width: "auto", minWidth: "96px" },
+                onClick: () => {
+                  setPage(1);
+                  setAppliedQuery(query);
+                },
+              },
+              "Search"
+            ),
+            (appliedQuery || query) &&
+              h(
+                DFL.DialogButton,
+                {
+                  className: "dt-btn-auto",
+                  style: { width: "auto", minWidth: "84px" },
+                  onClick: () => {
+                    setQuery("");
+                    setPage(1);
+                    setAppliedQuery("");
+                  },
+                },
+                "Clear"
+              )
+          )
+        ),
+        !appliedQuery &&
+          h(DFL.DropdownItem, {
+            key: "gb-cat",
+            label: "Category",
+            rgOptions: [
+              { data: "", label: "All Categories" },
+              ...categories.map((c) => ({ data: c.id, label: `${c.name} (${c.count})` })),
+            ],
+            selectedOption: categoryId,
+            onChange: (o) => {
+              setPage(1);
+              setCategoryId(o.data);
+            },
+          }),
+        !appliedQuery &&
+          h(DFL.DropdownItem, {
+            key: "gb-sort",
+            label: "Sort By",
+            rgOptions: [
+              { data: "downloads", label: "Most Downloaded" },
+              { data: "rating", label: "Most Liked" },
+              { data: "updated", label: "Recently Updated" },
+              { data: "newest", label: "Newest" },
+              { data: "views", label: "Most Viewed" },
+            ],
+            selectedOption: sortBy,
+            onChange: (o) => {
+              setPage(1);
+              setSortBy(o.data);
+            },
+          }),
+        h(DFL.DropdownItem, {
+          key: "gb-layout",
+          label: "Layout",
+          rgOptions: [
+            { data: "list", label: "List View" },
+            { data: "grid", label: "Grid View" },
+          ],
+          selectedOption: viewMode,
+          onChange: (o) => {
+            setPage(1);
+            onUpdateUiPrefs({ viewMode: o.data });
+          },
+        }),
+        h(DFL.ToggleField, {
+          key: "gb-thumbs",
+          label: "Show Mod Thumbnails",
+          checked: showThumbs,
+          onChange: (val) => onUpdateUiPrefs({ showThumbnails: val }),
+        }),
+        h(DFL.ToggleField, {
+          key: "gb-nsfw",
+          label: "Show Rated / NSFW Submissions",
+          checked: showNsfw,
+          onChange: (val) => {
+            setPage(1);
+            setShowNsfw(val);
+          },
+        }),
+      ]
+    ),
+
+    gbGame &&
+      h(
+        DFL.DialogControlsSection,
+        null,
+        h(
+          DFL.DialogControlsSectionHeader,
+          null,
+          loading
+            ? "Fetching GameBanana mods..."
+            : catalog?.ok
+            ? `${catalog.total} submissions (Page ${catalog.page} of ${catalog.totalPages})`
+            : "GameBanana Catalog"
+        ),
+        catalog && !catalog.ok && h(DFL.Field, { label: "Failed to load GameBanana", description: catalog.error }),
+        catalog?.ok &&
+          h(PaginationRow, {
+            page: catalog.page,
+            totalPages: catalog.totalPages,
+            loading,
+            onPageChange: (p) => setPage(p),
+          }),
+        items.length === 0 &&
+          !loading &&
+          catalog?.ok &&
+          h(DFL.Field, {
+            label: "No mods matched your filters",
+            description: "Try clearing search or enabling rated/NSFW submissions.",
+            focusable: true,
+          }),
+        viewMode === "grid"
+          ? h(
+              DFL.Focusable,
+              {
+                style: {
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+                  gap: "12px",
+                  margin: "8px 0",
+                },
+              },
+              items.map((item) =>
+                h(
+                  DFL.Focusable,
+                  { key: item.modId, className: "dt-card", focusClassName: "dt-focused" },
+                  h(
+                    "div",
+                    { style: { display: "flex", gap: "10px", alignItems: "flex-start" } },
+                    showThumbs && h(ModThumbnail, { src: item.icon, alt: item.name, size: 56 }),
+                    h(
+                      "div",
+                      { style: { minWidth: 0, flex: 1 } },
+                      h("div", { style: { fontWeight: 700, fontSize: "14px", wordBreak: "break-word" } }, item.name),
+                      h(
+                        "div",
+                        { style: { fontSize: "12px", opacity: 0.72, marginTop: "2px" } },
+                        `${item.version ? `v${item.version} • ` : ""}${item.owner}`
+                      ),
+                      h(
+                        "div",
+                        { style: { fontSize: "11px", opacity: 0.65, marginTop: "2px" } },
+                        `${formatDownloads(item.downloads)} DL • ${item.likes} likes${item.category ? ` • ${item.category}` : ""}`
+                      )
+                    )
+                  ),
+                  item.installed &&
+                    h(
+                      "div",
+                      { style: { fontSize: "11px", color: "#a4d007" } },
+                      `Installed: ${item.installedFile}`
+                    ),
+                  renderActions(item, true)
+                )
+              )
+            )
+          : items.map((item) =>
+              h(
+                DFL.Field,
+                {
+                  key: item.modId,
+                  label: h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "10px" } },
+                    showThumbs && h(ModThumbnail, { src: item.icon, alt: item.name, size: 48 }),
+                    h(
+                      "div",
+                      null,
+                      h("div", { style: { fontWeight: 600 } }, item.name),
+                      h(
+                        "div",
+                        { style: { fontSize: "12px", opacity: 0.72 } },
+                        `${item.version ? `v${item.version} • ` : ""}by ${item.owner} • ${formatDownloads(item.downloads)} DL • ${item.likes} likes${item.category ? ` • ${item.category}` : ""}`
+                      )
+                    )
+                  ),
+                  description: item.installed
+                    ? `[Installed: ${item.installedFile}] ${item.description || item.profileUrl}`
+                    : item.description || item.profileUrl,
+                  childrenContainerWidth: "fixed",
+                },
+                renderActions(item, false)
+              )
+            ),
+        catalog?.ok &&
+          h(PaginationRow, {
+            page: catalog.page,
+            totalPages: catalog.totalPages,
+            loading,
+            onPageChange: (p) => setPage(p),
+          })
+      )
+  );
+}
+
+function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, onUpdateUiPrefs, onQueueChanged }) {
   const DFL = window.DFL;
   const { useState, useEffect, useCallback } = React;
   const profile = gameState?.activeProfile || "Default";
@@ -1622,6 +2804,7 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
   const viewMode = uiPrefs?.viewMode || "list";
   const includeDeprecated = uiPrefs?.includeDeprecated ?? false;
 
+  const [source, setSource] = useState("thunderstore");
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [sortBy, setSortBy] = useState("downloads");
@@ -1634,7 +2817,7 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
 
   const loadCatalog = useCallback(
     async (targetPage = page, targetQuery = appliedQuery, force = false) => {
-      if (!community) return;
+      if (!community || source !== "thunderstore") return;
       setLoading(true);
       try {
         const res = await browseMods(
@@ -1657,7 +2840,7 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
         setLoading(false);
       }
     },
-    [community, profile, sortBy, category, filterMode, showNsfw, includeDeprecated, viewMode, page, appliedQuery]
+    [community, profile, source, sortBy, category, filterMode, showNsfw, includeDeprecated, viewMode, page, appliedQuery]
   );
 
   useEffect(() => {
@@ -1676,8 +2859,10 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
   }, [query, appliedQuery]);
 
   useEffect(() => {
-    loadCatalog(page, appliedQuery, false);
-  }, [community, profile, sortBy, category, filterMode, showNsfw, includeDeprecated, viewMode, page, appliedQuery]);
+    if (source === "thunderstore") {
+      loadCatalog(page, appliedQuery, false);
+    }
+  }, [community, profile, source, sortBy, category, filterMode, showNsfw, includeDeprecated, viewMode, page, appliedQuery]);
 
   const items = catalog?.items || [];
   const categories = catalog?.categories || [];
@@ -1754,291 +2939,318 @@ function BrowseTab({ community, gameState, uiPrefs, busy, runTask, onRefresh, on
     h(
       DFL.DialogControlsSection,
       null,
-      h(
-        DFL.DialogControlsSectionHeader,
-        null,
-        `Thunderstore Catalog — ${gameState?.displayName || community}`
-      ),
-      h(
-        DFL.Field,
-        {
-          label: "Search Packages",
-          childrenLayout: "below",
-          childrenContainerWidth: "max",
-        },
-        h(
-          DFL.Focusable,
-          {
-            "flow-children": "horizontal",
-            style: { display: "flex", gap: "8px", width: "100%", alignItems: "center" },
-          },
-          h(
-            "div",
-            { className: "dt-search-wrap", style: { flex: "1 1 0%", minWidth: "180px" } },
-            h(DFL.TextField, {
-              value: query,
-              placeholder: "Search mods, authors, categories...",
-              onChange: (e) => setQuery(e?.target?.value ?? ""),
-              onKeyDown: (e) => {
-                if (e.key === "Enter") triggerSearch();
-              },
-              style: { width: "100%", boxSizing: "border-box" },
-            })
-          ),
-          h(
-            DFL.DialogButton,
-            {
-              className: "dt-btn-auto",
-              style: { width: "auto", flex: "0 0 auto", minWidth: "96px" },
-              onClick: triggerSearch,
-            },
-            "Search"
-          ),
-          (appliedQuery || query) &&
-            h(
-              DFL.DialogButton,
-              {
-                className: "dt-btn-auto",
-                style: { width: "auto", flex: "0 0 auto", minWidth: "84px" },
-                onClick: () => {
-                  setQuery("");
-                  setPage(1);
-                  setAppliedQuery("");
-                },
-              },
-              "Clear"
-            )
-        )
-      ),
       h(DFL.DropdownItem, {
-        label: "Category",
+        label: "Mod Source",
         rgOptions: [
-          { data: "", label: "All Categories" },
-          ...categories.map((c) => ({ data: c, label: c })),
+          { data: "thunderstore", label: "Thunderstore (r2modman-compatible)" },
+          { data: "gamebanana", label: "GameBanana (Beta, .zip only)" },
         ],
-        selectedOption: category,
-        onChange: (o) => {
-          setPage(1);
-          setCategory(o.data);
-        },
-      }),
-      h(DFL.DropdownItem, {
-        label: "Filter",
-        rgOptions: [
-          { data: "all", label: "All Packages" },
-          { data: "installed", label: "Installed in Profile" },
-          { data: "updates", label: "Updates Available" },
-          { data: "pinned", label: "Pinned / Featured" },
-        ],
-        selectedOption: filterMode,
-        onChange: (o) => {
-          setPage(1);
-          setFilterMode(o.data);
-        },
-      }),
-      h(DFL.DropdownItem, {
-        label: "Sort By",
-        rgOptions: [
-          { data: "downloads", label: "Most Downloaded" },
-          { data: "rating", label: "Highest Rated" },
-          { data: "updated", label: "Recently Updated" },
-          { data: "name", label: "Name (A-Z)" },
-        ],
-        selectedOption: sortBy,
-        onChange: (o) => {
-          setPage(1);
-          setSortBy(o.data);
-        },
-      }),
-      h(DFL.DropdownItem, {
-        label: "Layout",
-        rgOptions: [
-          { data: "list", label: "List View" },
-          { data: "grid", label: "Grid View" },
-        ],
-        selectedOption: viewMode,
-        onChange: (o) => {
-          setPage(1);
-          onUpdateUiPrefs({ viewMode: o.data });
-        },
-      }),
-      h(DFL.ToggleField, {
-        label: "Show Mod Thumbnails",
-        checked: showThumbs,
-        onChange: (val) => onUpdateUiPrefs({ showThumbnails: val }),
-      }),
-      h(DFL.ToggleField, {
-        label: "Include Deprecated Packages",
-        checked: includeDeprecated,
-        onChange: (val) => {
-          setPage(1);
-          onUpdateUiPrefs({ includeDeprecated: val });
-        },
-      }),
-      h(DFL.ToggleField, {
-        label: "Show NSFW Packages",
-        checked: showNsfw,
-        onChange: (val) => {
-          setPage(1);
-          setShowNsfw(val);
-        },
+        selectedOption: source,
+        onChange: (o) => setSource(o.data),
       })
     ),
 
-    h(
-      DFL.DialogControlsSection,
-      null,
-      h(
-        DFL.DialogControlsSectionHeader,
-        null,
-        loading
-          ? "Fetching Thunderstore packages..."
-          : catalog?.ok
-          ? `${catalog.total} packages (Page ${catalog.page} of ${catalog.totalPages})`
-          : "Catalog"
-      ),
-      catalog &&
-        !catalog.ok &&
-        h(DFL.Field, { label: "Failed to load catalog", description: catalog.error }),
-
-      catalog?.ok &&
-        h(PaginationRow, {
-          page: catalog.page,
-          totalPages: catalog.totalPages,
-          loading,
-          onPageChange: (p) => setPage(p),
-        }),
-
-      items.length === 0 &&
-        !loading &&
-        catalog?.ok &&
-        h(DFL.Field, {
-          label: "No packages matched your filters",
-          description: "Try clearing search, category, or filter options.",
-          focusable: true,
-        }),
-
-      viewMode === "grid"
-        ? h(
-            DFL.Focusable,
-            {
-              style: {
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-                gap: "12px",
-                margin: "8px 0",
+    source === "gamebanana"
+      ? h(GameBananaBrowseSection, {
+          community,
+          gameState,
+          uiPrefs,
+          busy,
+          runTask,
+          onRefresh,
+          onUpdateUiPrefs,
+          onQueueChanged,
+        })
+      : [
+          h(
+            DFL.DialogControlsSection,
+            { key: "ts-filters" },
+            h(
+              DFL.DialogControlsSectionHeader,
+              null,
+              `Thunderstore Catalog — ${gameState?.displayName || community}`
+            ),
+            h(
+              DFL.Field,
+              {
+                label: "Search Packages",
+                childrenLayout: "below",
+                childrenContainerWidth: "max",
               },
-            },
-            items.map((item) => {
-              const depCount = item.dependencies?.length || 0;
-              const catBadge = (item.categories || []).slice(0, 2).join(", ");
-              return h(
+              h(
                 DFL.Focusable,
                 {
-                  key: item.fullName,
-                  className: "dt-card",
-                  focusClassName: "dt-focused",
+                  "flow-children": "horizontal",
+                  style: { display: "flex", gap: "8px", width: "100%", alignItems: "center" },
                 },
                 h(
                   "div",
-                  { style: { display: "flex", gap: "10px", alignItems: "flex-start" } },
-                  showThumbs && h(ModThumbnail, { src: item.icon, alt: item.name, size: 56 }),
-                  h(
-                    "div",
-                    { style: { minWidth: 0, flex: 1 } },
-                    h(
-                      "div",
-                      { style: { fontWeight: 700, fontSize: "14px", wordBreak: "break-word" } },
-                      item.name
-                    ),
-                    h(
-                      "div",
-                      { style: { fontSize: "12px", opacity: 0.72, marginTop: "2px" } },
-                      `v${item.latestVersion} • ${item.owner}`
-                    ),
-                    h(
-                      "div",
-                      { style: { fontSize: "11px", opacity: 0.65, marginTop: "2px" } },
-                      `${formatDownloads(item.downloads)} DL • ${formatBytes(item.fileSize)}${
-                        depCount ? ` • ${depCount} deps` : ""
-                      }`
-                    )
-                  )
+                  { className: "dt-search-wrap", style: { flex: "1 1 0%", minWidth: "180px" } },
+                  h(DFL.TextField, {
+                    value: query,
+                    placeholder: "Search mods, authors, categories...",
+                    onChange: (e) => setQuery(e?.target?.value ?? ""),
+                    onKeyDown: (e) => {
+                      if (e.key === "Enter") triggerSearch();
+                    },
+                    style: { width: "100%", boxSizing: "border-box" },
+                  })
                 ),
                 h(
-                  "div",
+                  DFL.DialogButton,
+                  {
+                    className: "dt-btn-auto",
+                    style: { width: "auto", flex: "0 0 auto", minWidth: "96px" },
+                    onClick: triggerSearch,
+                  },
+                  "Search"
+                ),
+                (appliedQuery || query) &&
+                  h(
+                    DFL.DialogButton,
+                    {
+                      className: "dt-btn-auto",
+                      style: { width: "auto", flex: "0 0 auto", minWidth: "84px" },
+                      onClick: () => {
+                        setQuery("");
+                        setPage(1);
+                        setAppliedQuery("");
+                      },
+                    },
+                    "Clear"
+                  )
+              )
+            ),
+            h(DFL.DropdownItem, {
+              label: "Category",
+              rgOptions: [
+                { data: "", label: "All Categories" },
+                ...categories.map((c) => ({ data: c, label: c })),
+              ],
+              selectedOption: category,
+              onChange: (o) => {
+                setPage(1);
+                setCategory(o.data);
+              },
+            }),
+            h(DFL.DropdownItem, {
+              label: "Filter",
+              rgOptions: [
+                { data: "all", label: "All Packages" },
+                { data: "installed", label: "Installed in Profile" },
+                { data: "updates", label: "Updates Available" },
+                { data: "pinned", label: "Pinned / Featured" },
+              ],
+              selectedOption: filterMode,
+              onChange: (o) => {
+                setPage(1);
+                setFilterMode(o.data);
+              },
+            }),
+            h(DFL.DropdownItem, {
+              label: "Sort By",
+              rgOptions: [
+                { data: "downloads", label: "Most Downloaded" },
+                { data: "rating", label: "Highest Rated" },
+                { data: "updated", label: "Recently Updated" },
+                { data: "name", label: "Name (A-Z)" },
+              ],
+              selectedOption: sortBy,
+              onChange: (o) => {
+                setPage(1);
+                setSortBy(o.data);
+              },
+            }),
+            h(DFL.DropdownItem, {
+              label: "Layout",
+              rgOptions: [
+                { data: "list", label: "List View" },
+                { data: "grid", label: "Grid View" },
+              ],
+              selectedOption: viewMode,
+              onChange: (o) => {
+                setPage(1);
+                onUpdateUiPrefs({ viewMode: o.data });
+              },
+            }),
+            h(DFL.ToggleField, {
+              label: "Show Mod Thumbnails",
+              checked: showThumbs,
+              onChange: (val) => onUpdateUiPrefs({ showThumbnails: val }),
+            }),
+            h(DFL.ToggleField, {
+              label: "Include Deprecated Packages",
+              checked: includeDeprecated,
+              onChange: (val) => {
+                setPage(1);
+                onUpdateUiPrefs({ includeDeprecated: val });
+              },
+            }),
+            h(DFL.ToggleField, {
+              label: "Show NSFW Packages",
+              checked: showNsfw,
+              onChange: (val) => {
+                setPage(1);
+                setShowNsfw(val);
+              },
+            })
+          ),
+
+          h(
+            DFL.DialogControlsSection,
+            { key: "ts-results" },
+            h(
+              DFL.DialogControlsSectionHeader,
+              null,
+              loading
+                ? "Fetching Thunderstore packages..."
+                : catalog?.ok
+                ? `${catalog.total} packages (Page ${catalog.page} of ${catalog.totalPages})`
+                : "Catalog"
+            ),
+            catalog &&
+              !catalog.ok &&
+              h(DFL.Field, { label: "Failed to load catalog", description: catalog.error }),
+
+            catalog?.ok &&
+              h(PaginationRow, {
+                page: catalog.page,
+                totalPages: catalog.totalPages,
+                loading,
+                onPageChange: (p) => setPage(p),
+              }),
+
+            items.length === 0 &&
+              !loading &&
+              catalog?.ok &&
+              h(DFL.Field, {
+                label: "No packages matched your filters",
+                description: "Try clearing search, category, or filter options.",
+                focusable: true,
+              }),
+
+            viewMode === "grid"
+              ? h(
+                  DFL.Focusable,
                   {
                     style: {
-                      fontSize: "12px",
-                      opacity: 0.85,
-                      lineHeight: 1.35,
-                      display: "-webkit-box",
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: "vertical",
-                      overflow: "hidden",
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+                      gap: "12px",
+                      margin: "8px 0",
                     },
                   },
-                  item.description || item.fullName
-                ),
-                (item.installed || catBadge) &&
-                  h(
-                    "div",
-                    { style: { fontSize: "11px", opacity: 0.8, color: item.installed ? "#a4d007" : "#9bb4d4" } },
-                    [
-                      item.installed
-                        ? `Installed v${item.installedVersion}${item.hasUpdate ? " (Update)" : ""}`
-                        : null,
-                      catBadge || null,
-                    ]
-                      .filter(Boolean)
-                      .join(" • ")
-                  ),
-                renderActions(item, true)
-              );
-            })
-          )
-        : items.map((item) => {
-            const depCount = item.dependencies?.length || 0;
-            const catText = (item.categories || []).slice(0, 3).join(", ");
-            const metaLine = `v${item.latestVersion} • by ${item.owner} • ${formatDownloads(
-              item.downloads
-            )} DL • ${formatBytes(item.fileSize)}${
-              depCount ? ` • ${depCount} dep${depCount === 1 ? "" : "s"}` : ""
-            }${catText ? ` • ${catText}` : ""}`;
-            const statusDesc = item.installed
-              ? `[Installed v${item.installedVersion}${item.hasUpdate ? " -> Update available" : ""}] ${item.description}`
-              : item.description;
+                  items.map((item) => {
+                    const depCount = item.dependencies?.length || 0;
+                    const catBadge = (item.categories || []).slice(0, 2).join(", ");
+                    return h(
+                      DFL.Focusable,
+                      {
+                        key: item.fullName,
+                        className: "dt-card",
+                        focusClassName: "dt-focused",
+                      },
+                      h(
+                        "div",
+                        { style: { display: "flex", gap: "10px", alignItems: "flex-start" } },
+                        showThumbs && h(ModThumbnail, { src: item.icon, alt: item.name, size: 56 }),
+                        h(
+                          "div",
+                          { style: { minWidth: 0, flex: 1 } },
+                          h(
+                            "div",
+                            { style: { fontWeight: 700, fontSize: "14px", wordBreak: "break-word" } },
+                            item.name
+                          ),
+                          h(
+                            "div",
+                            { style: { fontSize: "12px", opacity: 0.72, marginTop: "2px" } },
+                            `v${item.latestVersion} • ${item.owner}`
+                          ),
+                          h(
+                            "div",
+                            { style: { fontSize: "11px", opacity: 0.65, marginTop: "2px" } },
+                            `${formatDownloads(item.downloads)} DL • ${formatBytes(item.fileSize)}${
+                              depCount ? ` • ${depCount} deps` : ""
+                            }`
+                          )
+                        )
+                      ),
+                      h(
+                        "div",
+                        {
+                          style: {
+                            fontSize: "12px",
+                            opacity: 0.85,
+                            lineHeight: 1.35,
+                            display: "-webkit-box",
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: "vertical",
+                            overflow: "hidden",
+                          },
+                        },
+                        item.description || item.fullName
+                      ),
+                      (item.installed || catBadge) &&
+                        h(
+                          "div",
+                          { style: { fontSize: "11px", opacity: 0.8, color: item.installed ? "#a4d007" : "#9bb4d4" } },
+                          [
+                            item.installed
+                              ? `Installed v${item.installedVersion}${item.hasUpdate ? " (Update)" : ""}`
+                              : null,
+                            catBadge || null,
+                          ]
+                            .filter(Boolean)
+                            .join(" • ")
+                        ),
+                      renderActions(item, true)
+                    );
+                  })
+                )
+              : items.map((item) => {
+                  const depCount = item.dependencies?.length || 0;
+                  const catText = (item.categories || []).slice(0, 3).join(", ");
+                  const metaLine = `v${item.latestVersion} • by ${item.owner} • ${formatDownloads(
+                    item.downloads
+                  )} DL • ${formatBytes(item.fileSize)}${
+                    depCount ? ` • ${depCount} dep${depCount === 1 ? "" : "s"}` : ""
+                  }${catText ? ` • ${catText}` : ""}`;
+                  const statusDesc = item.installed
+                    ? `[Installed v${item.installedVersion}${item.hasUpdate ? " -> Update available" : ""}] ${item.description}`
+                    : item.description;
 
-            return h(
-              DFL.Field,
-              {
-                key: item.fullName,
-                label: h(
-                  "div",
-                  { style: { display: "flex", alignItems: "center", gap: "10px" } },
-                  showThumbs && h(ModThumbnail, { src: item.icon, alt: item.name, size: 48 }),
-                  h(
-                    "div",
-                    null,
-                    h("div", { style: { fontWeight: 600 } }, item.name),
-                    h("div", { style: { fontSize: "12px", opacity: 0.72 } }, metaLine)
-                  )
-                ),
-                description: statusDesc,
-                childrenContainerWidth: "fixed",
-              },
-              renderActions(item, false)
-            );
-          }),
+                  return h(
+                    DFL.Field,
+                    {
+                      key: item.fullName,
+                      label: h(
+                        "div",
+                        { style: { display: "flex", alignItems: "center", gap: "10px" } },
+                        showThumbs && h(ModThumbnail, { src: item.icon, alt: item.name, size: 48 }),
+                        h(
+                          "div",
+                          null,
+                          h("div", { style: { fontWeight: 600 } }, item.name),
+                          h("div", { style: { fontSize: "12px", opacity: 0.72 } }, metaLine)
+                        )
+                      ),
+                      description: statusDesc,
+                      childrenContainerWidth: "fixed",
+                    },
+                    renderActions(item, false)
+                  );
+                }),
 
-      catalog?.ok &&
-        h(PaginationRow, {
-          page: catalog.page,
-          totalPages: catalog.totalPages,
-          loading,
-          onPageChange: (p) => setPage(p),
-        })
-    )
+            catalog?.ok &&
+              h(PaginationRow, {
+                page: catalog.page,
+                totalPages: catalog.totalPages,
+                loading,
+                onPageChange: (p) => setPage(p),
+              })
+          ),
+        ]
   );
 }
 
@@ -2191,6 +3403,9 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh, boot }) {
                       r.sizeBytes
                     )}) — compatible with r2modman`,
                     value: r.code,
+                    warnings: r.skippedGameBanana
+                      ? [`${r.skippedGameBanana} GameBanana mod(s) are not included in Thunderstore share codes.`]
+                      : [],
                   });
                 }),
             },
@@ -2211,6 +3426,9 @@ function ProfilesTab({ community, gameState, busy, runTask, onRefresh, boot }) {
                     title: `Local Backup Saved: ${activeProfile}`,
                     subtitle: `${r.modCount} mods, ${r.configCount} config files (${formatBytes(r.sizeBytes)})`,
                     value: r.filePath,
+                    warnings: r.skippedGameBanana
+                      ? [`${r.skippedGameBanana} GameBanana mod(s) are not included in .r2z exports.`]
+                      : [],
                   });
                 }),
             },
@@ -2849,6 +4067,169 @@ function LogsTab({ community, gameState }) {
   );
 }
 
+// --- 08b_tab_downloads.js ---
+function DownloadsTab({ queueState, uiPrefs, onQueueAction, onUpdateUiPrefs }) {
+  const DFL = window.DFL;
+  const jobs = queueState?.jobs || [];
+  const activeCount = queueState?.activeCount || 0;
+  const queuedCount = queueState?.queuedCount || 0;
+  const totalSpeed = formatSpeed(queueState?.totalSpeedBps);
+  const finishedCount = jobs.filter(
+    (j) => j.status === "completed" || j.status === "failed" || j.status === "cancelled"
+  ).length;
+  const maxConcurrent = uiPrefs?.gbMaxConcurrentDownloads ?? queueState?.maxConcurrency ?? 2;
+
+  const statusColor = (status) => {
+    if (status === "completed") return "#a4d007";
+    if (status === "downloading" || status === "installing") return "#66c0f4";
+    if (status === "failed") return "#ff7b72";
+    if (status === "cancelled") return "#bbb";
+    return "#f5d370";
+  };
+
+  return h(
+    ScrollBody,
+    null,
+    h(
+      DFL.DialogControlsSection,
+      null,
+      h(
+        DFL.DialogControlsSectionHeader,
+        null,
+        `Download Queue — ${activeCount} Active, ${queuedCount} Queued${totalSpeed ? ` (${totalSpeed})` : ""}`
+      ),
+      h(DFL.DropdownItem, {
+        label: "Simultaneous GameBanana Downloads",
+        description: "Higher values may trigger GameBanana rate limits (429). 2 is balanced.",
+        rgOptions: [
+          { data: 1, label: "1 at a time (Safest)" },
+          { data: 2, label: "2 at a time (Balanced — Default)" },
+          { data: 3, label: "3 at a time (Faster)" },
+        ],
+        selectedOption: maxConcurrent,
+        onChange: (o) => onUpdateUiPrefs({ gbMaxConcurrentDownloads: Number(o.data) }),
+      }),
+      finishedCount > 0 &&
+        h(
+          DFL.Field,
+          {
+            label: `${finishedCount} Finished Job${finishedCount === 1 ? "" : "s"}`,
+            description: "Remove completed, failed, and cancelled items from the queue view.",
+            childrenContainerWidth: "fixed",
+          },
+          h(
+            DFL.DialogButton,
+            {
+              className: "dt-btn-auto",
+              style: { width: "auto" },
+              onClick: async () => {
+                await clearFinishedDownloads();
+                await onQueueAction?.();
+              },
+            },
+            "Clear Finished"
+          )
+        )
+    ),
+
+    h(
+      DFL.DialogControlsSection,
+      null,
+      jobs.length === 0
+        ? h(DFL.Field, {
+            label: "Download queue is empty",
+            description: "Queue GameBanana mods from Browse Mods -> Details / Files to download multiple files in the background.",
+            focusable: true,
+          })
+        : jobs.map((job) => {
+            const isPending = job.status === "queued" || job.status === "downloading" || job.status === "installing";
+            const canRetry = job.status === "failed" || job.status === "cancelled";
+            const speed = formatSpeed(job.speedBps);
+            const pct = job.status === "completed" ? 100 : Math.max(0, Math.min(100, job.percent || 0));
+            return h(
+              DFL.Focusable,
+              {
+                key: job.jobId,
+                className: "dt-card",
+                focusClassName: "dt-focused",
+                style: { marginBottom: "10px" },
+              },
+              h(
+                "div",
+                { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" } },
+                h(
+                  "div",
+                  { style: { minWidth: 0, flex: 1 } },
+                  h("div", { style: { fontWeight: 700, fontSize: "14px", wordBreak: "break-word" } }, job.title),
+                  h(
+                    "div",
+                    { style: { fontSize: "12px", opacity: 0.78, marginTop: "2px", wordBreak: "break-word" } },
+                    [
+                      job.source === "gamebanana" ? "GameBanana" : "Thunderstore",
+                      job.profileName,
+                      job.subtitle || null,
+                    ]
+                      .filter(Boolean)
+                      .join(" • ")
+                  ),
+                  h(
+                    "div",
+                    { style: { fontSize: "12px", color: statusColor(job.status), marginTop: "4px" } },
+                    `${job.status.toUpperCase()} — ${job.message}${speed ? ` • ${speed}` : ""}`
+                  )
+                ),
+                h(
+                  DFL.Focusable,
+                  {
+                    "flow-children": "horizontal",
+                    style: { display: "flex", gap: "8px", flexShrink: 0 },
+                  },
+                  isPending &&
+                    h(
+                      DFL.DialogButton,
+                      {
+                        className: "dt-btn-auto",
+                        style: { width: "auto" },
+                        onClick: async () => {
+                          await cancelDownloadJob(job.jobId);
+                          await onQueueAction?.();
+                        },
+                      },
+                      "Cancel"
+                    ),
+                  canRetry &&
+                    h(
+                      DFL.DialogButton,
+                      {
+                        className: "dt-btn-auto",
+                        style: { width: "auto", color: "#66c0f4" },
+                        onClick: async () => {
+                          await retryDownloadJob(job.jobId);
+                          await onQueueAction?.();
+                        },
+                      },
+                      "Retry"
+                    )
+                )
+              ),
+              (isPending || job.status === "completed") &&
+                h(
+                  "div",
+                  { className: "dt-progress-track", style: { marginTop: "6px" } },
+                  h("div", {
+                    className: "dt-progress-fill",
+                    style: {
+                      width: `${job.status === "queued" ? 0 : Math.max(3, pct)}%`,
+                      background: job.status === "completed" ? "#a4d007" : "#66c0f4",
+                    },
+                  })
+                )
+            );
+          })
+    )
+  );
+}
+
 // --- 09_tab_settings.js ---
 function SettingsTab({ boot, community, gameState, uiPrefs, busy, runTask, onFullReload, onUpdateUiPrefs }) {
   const DFL = window.DFL;
@@ -2860,6 +4241,7 @@ function SettingsTab({ boot, community, gameState, uiPrefs, busy, runTask, onFul
   const viewMode = uiPrefs?.viewMode || "list";
   const autoSync = uiPrefs?.autoSyncOnProfileSwitch ?? false;
   const showConfigEditor = uiPrefs?.showConfigEditor ?? false;
+  const gbConcurrent = uiPrefs?.gbMaxConcurrentDownloads ?? 2;
   const profile = gameState?.activeProfile || "Default";
 
   const loadStorage = React.useCallback(async () => {
@@ -2907,10 +4289,21 @@ function SettingsTab({ boot, community, gameState, uiPrefs, busy, runTask, onFul
         description: "Automatically update Steam launch options & proxy shims whenever you switch profiles",
         checked: autoSync,
         onChange: (val) => onUpdateUiPrefs({ autoSyncOnProfileSwitch: val }),
-      })
+      }),
+      h(DFL.DropdownItem, {
+        label: "Simultaneous GameBanana Downloads",
+        description: "Keep at 2 to avoid rate limits (429) while speeding up slow GameBanana mirrors.",
+        rgOptions: [
+          { data: 1, label: "1 at a time (Safest)" },
+          { data: 2, label: "2 at a time (Balanced — Default)" },
+          { data: 3, label: "3 at a time (Faster)" },
+        ],
+        selectedOption: gbConcurrent,
+        onChange: (o) => onUpdateUiPrefs({ gbMaxConcurrentDownloads: Number(o.data) }),
+      }),
       h(DFL.Field, {
         label: "DeckyThunder Version",
-        description: `v${boot?.pluginVersion || "0.3.0"}`,
+        description: `v${boot?.pluginVersion || "0.4.0"}`,
         focusable: true,
       })
     ),
@@ -3106,11 +4499,14 @@ function FullManagerPage() {
     autoSyncOnProfileSwitch: false,
     includeDeprecated: false,
     showConfigEditor: false,
+    gbMaxConcurrentDownloads: 2,
   });
   const [tab, setTab] = useState("installed");
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState(null);
+  const [queueState, setQueueState] = useState({ jobs: [], activeCount: 0, queuedCount: 0, totalSpeedBps: 0, maxConcurrency: 2 });
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const prevCompletedCountRef = React.useRef(0);
 
   const loadAll = useCallback(async (requestedCommunity = null) => {
     const b = await getBootstrap();
@@ -3131,6 +4527,36 @@ function FullManagerPage() {
     loadAll();
   }, [loadAll]);
 
+  const refreshQueue = useCallback(async () => {
+    try {
+      const res = await getDownloadQueue();
+      if (res?.ok) {
+        setQueueState(res);
+        const completed = (res.jobs || []).filter((j) => j.status === "completed").length;
+        if (completed > prevCompletedCountRef.current && community) {
+          prevCompletedCountRef.current = completed;
+          const gs = await getGameState(community, false);
+          if (gs?.ok) setGameState(gs);
+        } else if (completed < prevCompletedCountRef.current) {
+          prevCompletedCountRef.current = completed;
+        }
+      }
+    } catch {
+      // ignore transient queue poll errors
+    }
+  }, [community]);
+
+  useEffect(() => {
+    refreshQueue();
+  }, [refreshQueue]);
+
+  useEffect(() => {
+    const hasPending = (queueState?.activeCount || 0) > 0 || (queueState?.queuedCount || 0) > 0;
+    if (!hasPending && tab !== "downloads") return;
+    const timer = setInterval(refreshQueue, hasPending ? 1000 : 3000);
+    return () => clearInterval(timer);
+  }, [queueState?.activeCount, queueState?.queuedCount, tab, refreshQueue]);
+
   // Poll backend operation progress while a long-running task is active
   useEffect(() => {
     if (!busy) {
@@ -3139,6 +4565,8 @@ function FullManagerPage() {
     }
     const isLongOp =
       busy.startsWith("inst-") ||
+      busy.startsWith("gb-inst-") ||
+      busy.startsWith("gb-stage-") ||
       busy.startsWith("upd-") ||
       busy === "update-all" ||
       busy === "import-code" ||
@@ -3230,7 +4658,8 @@ function FullManagerPage() {
         patch.viewMode !== undefined ? patch.viewMode : null,
         patch.autoSyncOnProfileSwitch !== undefined ? patch.autoSyncOnProfileSwitch : null,
         patch.includeDeprecated !== undefined ? patch.includeDeprecated : null,
-        patch.showConfigEditor !== undefined ? patch.showConfigEditor : null
+        patch.showConfigEditor !== undefined ? patch.showConfigEditor : null,
+        patch.gbMaxConcurrentDownloads !== undefined ? patch.gbMaxConcurrentDownloads : null
       );
       if (res?.ok && res.uiPrefs) setUiPrefsState((prev) => ({ ...prev, ...res.uiPrefs }));
     } catch {
@@ -3316,6 +4745,10 @@ function FullManagerPage() {
     null,
     headerBar,
     h(ProgressBanner, { progress }),
+    h(QueueSummaryBar, {
+      queueState,
+      onOpenDownloads: () => setTab("downloads"),
+    }),
     h(
       "div",
       {
@@ -3334,7 +4767,7 @@ function FullManagerPage() {
         tabs: [
           {
             id: "installed",
-            title: `Installed (${gameState?.mods?.length || 0})`,
+            title: `Installed (${(gameState?.mods?.length || 0) + (gameState?.gbMods?.length || 0)})`,
             content: h(InstalledModsTab, {
               community,
               gameState,
@@ -3345,11 +4778,12 @@ function FullManagerPage() {
               onUpdateUiPrefs: handleUpdateUiPrefs,
               checkingUpdates,
               onCheckUpdates: handleCheckUpdates,
+              onQueueChanged: refreshQueue,
             }),
           },
           {
             id: "browse",
-            title: "Browse Thunderstore",
+            title: "Browse Mods",
             content: h(BrowseTab, {
               community,
               gameState,
@@ -3357,6 +4791,20 @@ function FullManagerPage() {
               busy,
               runTask,
               onRefresh: () => loadAll(community),
+              onUpdateUiPrefs: handleUpdateUiPrefs,
+              onQueueChanged: refreshQueue,
+            }),
+          },
+          {
+            id: "downloads",
+            title:
+              (queueState?.activeCount || 0) + (queueState?.queuedCount || 0) > 0
+                ? `Downloads (${(queueState.activeCount || 0) + (queueState.queuedCount || 0)})`
+                : "Downloads",
+            content: h(DownloadsTab, {
+              queueState,
+              uiPrefs,
+              onQueueAction: refreshQueue,
               onUpdateUiPrefs: handleUpdateUiPrefs,
             }),
           },

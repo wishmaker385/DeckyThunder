@@ -53,6 +53,22 @@ const listLoaderLogs = callable("list_loader_logs");
 const readLoaderLog = callable("read_loader_log");
 const getStorageStats = callable("get_storage_stats");
 const cleanUnusedCache = callable("clean_unused_cache");
+const gbMatchGame = callable("gb_match_game");
+const gbSetGameMapping = callable("gb_set_game_mapping");
+const gbBrowseMods = callable("gb_browse_mods");
+const gbGetModDetails = callable("gb_get_mod_details");
+const gbInstallMod = callable("gb_install_mod");
+const gbToggleMod = callable("gb_toggle_mod");
+const gbUninstallMod = callable("gb_uninstall_mod");
+const gbGetRules = callable("gb_get_rules");
+const gbStageInspect = callable("gb_stage_inspect");
+const gbCommitManualInstall = callable("gb_commit_manual_install");
+const gbDiscardStaged = callable("gb_discard_staged");
+const gbQueueInstall = callable("gb_queue_install");
+const getDownloadQueue = callable("get_download_queue");
+const cancelDownloadJob = callable("cancel_download_job");
+const retryDownloadJob = callable("retry_download_job");
+const clearFinishedDownloads = callable("clear_finished_downloads");
 const prepareLaunch = callable("prepare_launch");
 const applySteamLaunch = callable("apply_steam_launch");
 const restoreSteamLaunch = callable("restore_steam_launch");
@@ -161,6 +177,14 @@ button.DialogButton.dt-btn-auto,
   user-select: text;
   overflow-y: auto;
   box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.dt-scroll-box.dt-focused,
+.dt-scroll-box:focus,
+.dt-scroll-box:focus-within {
+  border-color: #ffffff;
+  background: rgba(0, 0, 0, 0.62);
 }
 `;
 

@@ -6,6 +6,7 @@ function SidebarContent() {
   const [boot, setBoot] = useState(null);
   const [community, setCommunity] = useState("");
   const [gameState, setGameState] = useState(null);
+  const [queueState, setQueueState] = useState(null);
   const [busy, setBusy] = useState("");
 
   const loadAll = useCallback(async (requestedCommunity = null) => {
@@ -24,6 +25,9 @@ function SidebarContent() {
 
   useEffect(() => {
     loadAll();
+    getDownloadQueue().then((r) => {
+      if (r?.ok) setQueueState(r);
+    }).catch(() => {});
   }, [loadAll]);
 
   const withBusy = async (label, fn) => {
@@ -323,6 +327,15 @@ function SidebarContent() {
           "Open Full Mod Manager"
         )
       ),
+      (queueState?.activeCount || 0) + (queueState?.queuedCount || 0) > 0 &&
+        h(
+          DFL.PanelSectionRow,
+          null,
+          h(DFL.Field, {
+            label: "Active Downloads",
+            description: `${queueState.activeCount || 0} active, ${queueState.queuedCount || 0} queued${queueState.totalSpeedBps ? ` (${formatSpeed(queueState.totalSpeedBps)})` : ""}`,
+          })
+        ),
       h(
         DFL.PanelSectionRow,
         null,
@@ -336,7 +349,7 @@ function SidebarContent() {
         null,
         h(DFL.Field, {
           label: "DeckyThunder Version",
-          description: `v${boot.pluginVersion || "0.3.0"}`,
+          description: `v${boot.pluginVersion || "0.4.0"}`,
         })
       )
     )

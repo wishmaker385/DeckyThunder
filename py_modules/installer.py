@@ -5,9 +5,11 @@ import io
 import json
 import os
 import shutil
+import threading
 import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .gb_rules import GameBananaRuleRegistry
 from .r2_store import R2Store
 from .thunderstore import ThunderstoreClient
 from .utils import (
@@ -46,10 +48,18 @@ PROXY_DLL_NAMES = ("winhttp.dll", "version.dll", "dwmapi.dll", "winmm.dll", "d3d
 class ModInstaller:
     """Installs, toggles, removes, imports, and exports mods inside r2modman profiles."""
 
-    def __init__(self, r2_store: R2Store, ts_client: ThunderstoreClient, ecosystem: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        r2_store: R2Store,
+        ts_client: ThunderstoreClient,
+        ecosystem: Optional[Any] = None,
+        gb_rules: Optional[GameBananaRuleRegistry] = None,
+    ) -> None:
         self.r2_store = r2_store
         self.ts_client = ts_client
         self.ecosystem = ecosystem
+        self.gb_rules = gb_rules or GameBananaRuleRegistry()
+        self._gb_lock = threading.Lock()
 
     @staticmethod
     def _state_file(profile_dir: str, full_name: str) -> str:
@@ -1254,11 +1264,14 @@ class ModInstaller:
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("export.r2x", export_yaml.encode("utf-8"))
 
-            # Include BepInEx/config under config/ (r2modman convention)
+            # Include BepInEx/config under config/ (r2modman convention), skipping rule-excluded binary assets
             bep_cfg = os.path.join(profile_dir, "BepInEx", "config")
+            excluded_exts = self.gb_rules.get_export_excluded_extensions()
             if os.path.isdir(bep_cfg):
                 for root, _, files in os.walk(bep_cfg):
                     for fn in files:
+                        if excluded_exts and fn.lower().endswith(excluded_exts):
+                            continue
                         fpath = os.path.join(root, fn)
                         arcname = os.path.join("config", os.path.relpath(fpath, bep_cfg)).replace("\\", "/")
                         zf.write(fpath, arcname)
@@ -1329,12 +1342,14 @@ class ModInstaller:
     def export_profile_code(self, game_record: dict, profile_name: str) -> Dict[str, Any]:
         """Build an r2modman-compatible .r2z payload and upload it to Thunderstore."""
         zip_bytes, mod_count, config_count = self._build_r2z_bytes(game_record, profile_name)
+        skipped_gb = len(self.read_gb_mods(game_record["internalFolderName"], profile_name))
         key = self.ts_client.upload_profile_code(zip_bytes)
         return {
             "code": key,
             "modCount": mod_count,
             "configCount": config_count,
             "sizeBytes": len(zip_bytes),
+            "skippedGameBanana": skipped_gb,
         }
 
     def export_profile_to_file(
@@ -1342,6 +1357,7 @@ class ModInstaller:
     ) -> Dict[str, Any]:
         """Write an r2modman-compatible .r2z archive locally to disk."""
         zip_bytes, mod_count, config_count = self._build_r2z_bytes(game_record, profile_name)
+        skipped_gb = len(self.read_gb_mods(game_record["internalFolderName"], profile_name))
         out_dir = os.path.abspath(os.path.expanduser(dest_dir)) if dest_dir else os.path.join(self.r2_store.data_dir, "exports")
         ensure_dir(out_dir)
         safe_game = sanitize_profile_name(game_record["internalFolderName"])
@@ -1354,6 +1370,7 @@ class ModInstaller:
             "modCount": mod_count,
             "configCount": config_count,
             "sizeBytes": len(zip_bytes),
+            "skippedGameBanana": skipped_gb,
         }
 
     def _referenced_cache_keys(self, internal_name: str) -> set:
@@ -1387,6 +1404,8 @@ class ModInstaller:
         unused_count = 0
         if os.path.isdir(cache_root):
             for pkg_name in os.listdir(cache_root):
+                if pkg_name.startswith("."):
+                    continue
                 pkg_dir = os.path.join(cache_root, pkg_name)
                 if not os.path.isdir(pkg_dir):
                     continue
@@ -1420,6 +1439,8 @@ class ModInstaller:
         reclaimed_bytes = 0
         if os.path.isdir(cache_root):
             for pkg_name in os.listdir(cache_root):
+                if pkg_name.startswith("."):
+                    continue
                 pkg_dir = os.path.join(cache_root, pkg_name)
                 if not os.path.isdir(pkg_dir):
                     continue
@@ -1442,3 +1463,425 @@ class ModInstaller:
             "removedCount": removed_count,
             "reclaimedBytes": reclaimed_bytes,
         }
+
+    # ==================== GameBanana Mod Support (kept separate from mods.yml) ====================
+
+    @staticmethod
+    def _gb_state_file(profile_dir: str) -> str:
+        return safe_join(profile_dir, "_state", "decky_thunder", "gamebanana.json")
+
+    def read_gb_mods(self, internal_name: str, profile_name: str) -> List[Dict[str, Any]]:
+        profile_dir = self.r2_store.profile_dir(internal_name, profile_name)
+        sfile = self._gb_state_file(profile_dir)
+        if not os.path.isfile(sfile):
+            return []
+        try:
+            with open(sfile, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return [m for m in data if isinstance(m, dict)] if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def write_gb_mods(self, internal_name: str, profile_name: str, mods: List[Dict[str, Any]]) -> None:
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        sfile = self._gb_state_file(profile_dir)
+        atomic_write_text(sfile, json.dumps(mods, indent=2))
+
+    def get_gb_installed_map(self, internal_name: str, profile_name: str) -> Dict[str, Dict[str, Any]]:
+        return {str(m.get("modId")): m for m in self.read_gb_mods(internal_name, profile_name) if m.get("modId")}
+
+    @staticmethod
+    def _unwrap_single_top_dir(extract_dir: str, loader: str) -> str:
+        """Unwrap a single non-loader top-level directory inside an extracted GameBanana archive."""
+        known_roots = {
+            "bepinex", "mods", "mod", "plugins", "patchers", "monomod", "config", "core",
+            "userdata", "userlibs", "shimloader", "pak", "paks", "cfg", "overlay",
+            "returnofmodding", "plugins_data", "lovely",
+        }
+        cur = extract_dir
+        for _ in range(3):
+            entries = [e for e in os.listdir(cur) if e.lower() not in ("__macosx", ".ds_store")]
+            if len(entries) != 1:
+                break
+            only = entries[0]
+            only_path = os.path.join(cur, only)
+            if not os.path.isdir(only_path) or only.lower() in known_roots:
+                break
+            cur = only_path
+        return cur
+
+    def _deploy_by_gb_rule(self, src_root: str, profile_dir: str, rule: Dict[str, Any]) -> List[str]:
+        """Deploy files selected by a GameBanana JSON routing rule into profile_dir/<targetDir>."""
+        _, uid, gid, _ = get_target_user_info()
+        dst_dir = safe_join(profile_dir, rule["targetDir"])
+        ensure_dir(dst_dir, uid, gid)
+
+        selected = self.gb_rules.select_rule_files(src_root, rule)
+        recorded: List[str] = []
+        for src_path in selected:
+            dst = safe_join(dst_dir, os.path.basename(src_path))
+            shutil.copy2(src_path, dst)
+            chown_path(dst, uid, gid)
+            recorded.append(os.path.relpath(dst, profile_dir))
+        return recorded
+
+    @staticmethod
+    def _read_readme_in_dir(root_dir: str, max_chars: int = 4000) -> str:
+        for dp, _, files in os.walk(root_dir):
+            for fn in files:
+                if fn.lower() in ("readme.md", "readme.txt"):
+                    fpath = os.path.join(dp, fn)
+                    try:
+                        if os.path.getsize(fpath) <= 262144:
+                            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                                return f.read(max_chars)
+                    except OSError:
+                        continue
+        return ""
+
+    def _build_manual_extract_presets(
+        self, profile_dir: str, loader: str, game_dir: Optional[str], matched_rule: Optional[Dict[str, Any]]
+    ) -> List[Dict[str, str]]:
+        """Build smart destination presets inside the active profile (and optional game dir)."""
+        presets: List[Dict[str, str]] = []
+        seen = set()
+
+        def _add(label: str, mode: str, rel: str) -> None:
+            key = (mode, rel.replace("\\", "/").strip("/"))
+            if key in seen:
+                return
+            seen.add(key)
+            presets.append({"label": label, "targetMode": mode, "targetRelPath": key[1]})
+
+        if matched_rule:
+            _add(f"Rule: {matched_rule['label']} ({matched_rule['targetDir']})", "profile", matched_rule["targetDir"])
+
+        ldr = (loader or "bepinex").lower()
+        if ldr in ("bepinex", "bepinex-il2cpp"):
+            _add("BepInEx/plugins (Standard Mods)", "profile", "BepInEx/plugins")
+            _add("BepInEx/patchers", "profile", "BepInEx/patchers")
+            _add("BepInEx/config", "profile", "BepInEx/config")
+            cfg_root = os.path.join(profile_dir, "BepInEx", "config")
+            if os.path.isdir(cfg_root):
+                for entry in sorted(os.listdir(cfg_root)):
+                    if os.path.isdir(os.path.join(cfg_root, entry)):
+                        _add(f"BepInEx/config/{entry}", "profile", f"BepInEx/config/{entry}")
+        elif ldr in ("melonloader", "recursive-melonloader"):
+            _add("Mods (Standard Mods)", "profile", "Mods")
+            _add("Plugins", "profile", "Plugins")
+            _add("UserData", "profile", "UserData")
+            _add("UserLibs", "profile", "UserLibs")
+        elif ldr == "shimloader":
+            _add("shimloader/mod", "profile", "shimloader/mod")
+            _add("shimloader/pak", "profile", "shimloader/pak")
+            _add("shimloader/cfg", "profile", "shimloader/cfg")
+            _add("shimloader/overlay", "profile", "shimloader/overlay")
+        elif ldr == "lovely":
+            _add("mods", "profile", "mods")
+        elif ldr == "return-of-modding":
+            _add("ReturnOfModding/plugins", "profile", "ReturnOfModding/plugins")
+            _add("ReturnOfModding/plugins_data", "profile", "ReturnOfModding/plugins_data")
+            _add("ReturnOfModding/config", "profile", "ReturnOfModding/config")
+
+        _add("Profile Root", "profile", "")
+        if game_dir and os.path.isdir(game_dir):
+            _add("Game Install Directory", "game", "")
+        return presets
+
+    def inspect_gamebanana_zip(
+        self,
+        game_record: dict,
+        profile_name: str,
+        zip_path: str,
+        game_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Inspect a staged GameBanana .zip without deploying it, returning preview, readme & presets."""
+        internal_name = game_record["internalFolderName"]
+        community = game_record["label"]
+        loader = self._get_loader(game_record)
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+
+        rel_files: List[str] = []
+        total_bytes = 0
+        readme = ""
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                rel = info.filename.replace("\\", "/").lstrip("/")
+                if not rel or rel.lower().startswith("__macosx/"):
+                    continue
+                rel_files.append(rel)
+                total_bytes += int(info.file_size or 0)
+                if not readme and os.path.basename(rel).lower() in ("readme.md", "readme.txt"):
+                    if int(info.file_size or 0) <= 262144:
+                        try:
+                            readme = zf.read(info).decode("utf-8", errors="replace")[:4000]
+                        except Exception:
+                            pass
+
+        matched_rule = self.gb_rules.match_archive_files(rel_files, community, loader)
+        presets = self._build_manual_extract_presets(profile_dir, loader, game_dir, matched_rule)
+        return {
+            "entries": rel_files[:80],
+            "totalFiles": len(rel_files),
+            "totalBytes": total_bytes,
+            "readme": readme,
+            "matchedRule": matched_rule,
+            "presets": presets,
+        }
+
+    def install_gamebanana_manual(
+        self,
+        game_record: dict,
+        profile_name: str,
+        mod_detail: dict,
+        file_entry: dict,
+        zip_path: str,
+        target_mode: str = "profile",
+        target_rel_path: str = "",
+        unwrap_top_dir: bool = True,
+        game_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Extract a staged GameBanana .zip into a user-chosen destination inside profile or game_dir."""
+        import tempfile
+        import time
+
+        internal_name = game_record["internalFolderName"]
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        loader = self._get_loader(game_record)
+        mod_id = int(mod_detail["modId"])
+        folder_key = f"GB-{mod_id}"
+
+        mode = "game" if target_mode == "game" else "profile"
+        if mode == "game":
+            if not game_dir or not os.path.isdir(game_dir):
+                raise ValueError("Game install directory is not available")
+            base_root = os.path.abspath(game_dir)
+        else:
+            base_root = profile_dir
+
+        clean_rel = (target_rel_path or "").replace("\\", "/").strip("/")
+        dest_dir = safe_join(base_root, clean_rel) if clean_rel else base_root
+
+        # Clean previous install of this GameBanana mod first
+        self.uninstall_gamebanana_mod(game_record, profile_name, mod_id, game_dir=game_dir)
+
+        _, uid, gid, _ = get_target_user_info()
+        cache_tmp = ensure_dir(os.path.join(self.r2_store.cache_dir(internal_name), ".gb_tmp"))
+        recorded: List[str] = []
+        with tempfile.TemporaryDirectory(prefix="exm_", dir=cache_tmp) as tmp_dir:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                safe_extract_zip(zf, tmp_dir)
+            src_root = self._unwrap_single_top_dir(tmp_dir, loader) if unwrap_top_dir else tmp_dir
+            ensure_dir(dest_dir, uid, gid)
+            for root, _, files in os.walk(src_root):
+                rel_sub = os.path.relpath(root, src_root)
+                target_sub = dest_dir if rel_sub == "." else safe_join(dest_dir, rel_sub)
+                ensure_dir(target_sub, uid, gid)
+                for fn in files:
+                    src_f = os.path.join(root, fn)
+                    dst_f = safe_join(target_sub, fn)
+                    shutil.copy2(src_f, dst_f)
+                    chown_path(dst_f, uid, gid)
+                    recorded.append(os.path.relpath(dst_f, base_root).replace("\\", "/"))
+
+        sfile = self._state_file(profile_dir, folder_key)
+        atomic_write_text(sfile, json.dumps({"files": sorted(set(recorded)), "targetMode": mode}, indent=2))
+
+        entry = {
+            "modId": mod_id,
+            "folderKey": folder_key,
+            "fileId": int(file_entry["fileId"]),
+            "filename": str(file_entry.get("filename") or ""),
+            "name": str(mod_detail.get("name") or f"Mod {mod_id}"),
+            "authorName": str(mod_detail.get("owner") or "Unknown"),
+            "version": str(file_entry.get("version") or mod_detail.get("version") or ""),
+            "description": str(mod_detail.get("description") or ""),
+            "icon": str(mod_detail.get("icon") or ""),
+            "websiteUrl": str(mod_detail.get("profileUrl") or f"https://gamebanana.com/mods/{mod_id}"),
+            "dateModified": int(mod_detail.get("dateModified") or 0),
+            "installedAtTime": int(time.time() * 1000),
+            "enabled": True,
+            "fileCount": len(recorded),
+            "targetMode": mode,
+            "targetDir": clean_rel,
+            "preserveConfig": False,
+        }
+        with self._gb_lock:
+            gb_mods = [m for m in self.read_gb_mods(internal_name, profile_name) if int(m.get("modId") or 0) != mod_id]
+            gb_mods.append(entry)
+            self.write_gb_mods(internal_name, profile_name, gb_mods)
+        return {"ok": True, "mod": entry, "filesInstalled": len(recorded)}
+
+    def install_gamebanana_zip(
+        self,
+        game_record: dict,
+        profile_name: str,
+        mod_detail: dict,
+        file_entry: dict,
+        zip_bytes: Optional[bytes] = None,
+        zip_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Extract a GameBanana .zip using JSON rules first, then standard loader layout heuristics."""
+        import tempfile
+        import time
+
+        filename = str(file_entry.get("filename") or "")
+        if not filename.lower().endswith(".zip"):
+            raise ValueError(
+                f"Unsupported archive format '{filename}'. GameBanana MVP currently supports .zip files only."
+            )
+        if zip_path is None and zip_bytes is None:
+            raise ValueError("No zip_path or zip_bytes provided")
+
+        internal_name = game_record["internalFolderName"]
+        community = game_record["label"]
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        loader = self._get_loader(game_record)
+        mod_id = int(mod_detail["modId"])
+        folder_key = f"GB-{mod_id}"
+
+        # Clean previous install of this GameBanana mod first
+        self.uninstall_gamebanana_mod(game_record, profile_name, mod_id)
+
+        matched_rule: Optional[Dict[str, Any]] = None
+        cache_tmp = ensure_dir(os.path.join(self.r2_store.cache_dir(internal_name), ".gb_tmp"))
+        with tempfile.TemporaryDirectory(prefix="ex_", dir=cache_tmp) as tmp_dir:
+            if zip_path is not None:
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    safe_extract_zip(zf, tmp_dir)
+            else:
+                with zipfile.ZipFile(io.BytesIO(zip_bytes or b"")) as zf:
+                    safe_extract_zip(zf, tmp_dir)
+
+            src_root = self._unwrap_single_top_dir(tmp_dir, loader)
+            rel_files = [
+                os.path.relpath(os.path.join(dp, fn), src_root).replace("\\", "/")
+                for dp, _, fns in os.walk(src_root)
+                for fn in fns
+            ]
+            matched_rule = self.gb_rules.match_archive_files(rel_files, community, loader)
+            if matched_rule:
+                recorded = self._deploy_by_gb_rule(src_root, profile_dir, matched_rule)
+                self._record_installed_files(profile_dir, folder_key, recorded)
+            else:
+                recorded = self._deploy_from_cache(src_root, profile_dir, folder_key, game_record, enabled=True)
+
+        entry = {
+            "modId": mod_id,
+            "folderKey": folder_key,
+            "fileId": int(file_entry["fileId"]),
+            "filename": filename,
+            "name": str(mod_detail.get("name") or f"Mod {mod_id}"),
+            "authorName": str(mod_detail.get("owner") or "Unknown"),
+            "version": str(file_entry.get("version") or mod_detail.get("version") or ""),
+            "description": str(mod_detail.get("description") or ""),
+            "icon": str(mod_detail.get("icon") or ""),
+            "websiteUrl": str(mod_detail.get("profileUrl") or f"https://gamebanana.com/mods/{mod_id}"),
+            "dateModified": int(mod_detail.get("dateModified") or 0),
+            "installedAtTime": int(time.time() * 1000),
+            "enabled": True,
+            "fileCount": len(recorded),
+            "targetMode": "profile",
+            "targetDir": matched_rule["targetDir"] if matched_rule else "",
+            "matchedRuleId": matched_rule["id"] if matched_rule else "",
+            "toggleExtensions": list(matched_rule.get("matchExtensions") or []) if matched_rule else [],
+            "preserveConfig": bool(matched_rule.get("preserveConfig", True)) if matched_rule else True,
+        }
+
+        with self._gb_lock:
+            gb_mods = [m for m in self.read_gb_mods(internal_name, profile_name) if int(m.get("modId") or 0) != mod_id]
+            gb_mods.append(entry)
+            self.write_gb_mods(internal_name, profile_name, gb_mods)
+        return {"ok": True, "mod": entry, "filesInstalled": len(recorded), "matchedRule": matched_rule}
+
+    def toggle_gamebanana_mod(
+        self,
+        game_record: dict,
+        profile_name: str,
+        mod_id: int,
+        enabled: bool,
+        game_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        internal_name = game_record["internalFolderName"]
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        loader = self._get_loader(game_record)
+        mid = int(mod_id)
+        with self._gb_lock:
+            gb_mods = self.read_gb_mods(internal_name, profile_name)
+            target = None
+            for m in gb_mods:
+                if int(m.get("modId") or 0) == mid:
+                    m["enabled"] = bool(enabled)
+                    target = m
+                    break
+            if not target:
+                raise ValueError(f"GameBanana mod {mid} not installed in profile {profile_name}")
+            folder_key = target.get("folderKey") or f"GB-{mid}"
+            base_root = game_dir if (target.get("targetMode") == "game" and game_dir and os.path.isdir(game_dir)) else profile_dir
+            recorded = self._read_recorded_files(profile_dir, folder_key)
+            extra_exts = tuple(str(e).lower() for e in (target.get("toggleExtensions") or []))
+
+            if target.get("targetMode") == "game":
+                updated = list(recorded)
+                all_exts = extra_exts or TOGGLE_EXTS_BY_LOADER.get(loader, (".dll", ".mm.dll"))
+            else:
+                updated = self._apply_toggle_state(profile_dir, folder_key, recorded, enabled=bool(enabled), loader=loader)
+                all_exts = extra_exts
+
+            if all_exts:
+                for idx, rel in enumerate(list(updated)):
+                    fpath = safe_join(base_root, rel)
+                    low = fpath.lower()
+                    if not enabled and any(low.endswith(ext) for ext in all_exts) and os.path.isfile(fpath):
+                        new_path = fpath + ".old"
+                        os.replace(fpath, new_path)
+                        updated[idx] = os.path.relpath(new_path, base_root).replace("\\", "/")
+                    elif enabled and any(low.endswith(ext + ".old") for ext in all_exts) and os.path.isfile(fpath):
+                        new_path = fpath[:-4]
+                        os.replace(fpath, new_path)
+                        updated[idx] = os.path.relpath(new_path, base_root).replace("\\", "/")
+
+            if recorded:
+                sfile = self._state_file(profile_dir, folder_key)
+                atomic_write_text(
+                    sfile,
+                    json.dumps({"files": sorted(set(updated)), "targetMode": target.get("targetMode") or "profile"}, indent=2),
+                )
+            self.write_gb_mods(internal_name, profile_name, gb_mods)
+        return {"ok": True, "modId": mid, "enabled": bool(enabled)}
+
+    def uninstall_gamebanana_mod(
+        self,
+        game_record: dict,
+        profile_name: str,
+        mod_id: int,
+        game_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        internal_name = game_record["internalFolderName"]
+        profile_dir = self.r2_store.ensure_profile(internal_name, profile_name)
+        mid = int(mod_id)
+        folder_key = f"GB-{mid}"
+        with self._gb_lock:
+            gb_mods = self.read_gb_mods(internal_name, profile_name)
+            existing = next((m for m in gb_mods if int(m.get("modId") or 0) == mid), None)
+            preserve_cfg = bool(existing.get("preserveConfig", True)) if existing else True
+            target_mode = (existing.get("targetMode") or "profile") if existing else "profile"
+
+            recorded = self._read_recorded_files(profile_dir, folder_key)
+            if not preserve_cfg or target_mode == "game":
+                base_root = game_dir if (target_mode == "game" and game_dir and os.path.isdir(game_dir)) else profile_dir
+                if base_root and os.path.isdir(base_root):
+                    for rel in recorded:
+                        fpath = safe_join(base_root, rel)
+                        for cand in (fpath, fpath + ".old"):
+                            if os.path.isfile(cand):
+                                try:
+                                    os.unlink(cand)
+                                except OSError:
+                                    pass
+            self._remove_mod_files(profile_dir, folder_key, game_record=game_record)
+            new_mods = [m for m in gb_mods if int(m.get("modId") or 0) != mid]
+            self.write_gb_mods(internal_name, profile_name, new_mods)
+        return {"ok": True, "removed": mid, "totalGbMods": len(new_mods)}

@@ -17,7 +17,7 @@ except ImportError:  # Windows dev/test environment
 
 
 def get_plugin_version() -> str:
-    """Read plugin version from package.json, falling back to '0.3.0'."""
+    """Read plugin version from package.json, falling back to '0.4.0'."""
     try:
         pkg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "package.json")
         if os.path.isfile(pkg_path):
@@ -28,7 +28,7 @@ def get_plugin_version() -> str:
                 return ver
     except Exception:
         pass
-    return "0.3.0"
+    return "0.4.0"
 
 
 PLUGIN_USER_AGENT = f"DeckyThunder/{get_plugin_version()} (Linux; SteamOS)"
@@ -68,6 +68,121 @@ def http_get_bytes(url: str, timeout: int = 30) -> bytes:
             return resp.read()
     except urllib.error.HTTPError as e:
         raise HTTPErrorStatus(e.code, f"HTTP {e.code} fetching {url}: {e.reason}") from e
+
+
+class DownloadCancelled(RuntimeError):
+    """Raised when a download is cancelled cooperatively."""
+
+
+def http_download_file(
+    url: str,
+    dest_path: str,
+    timeout: int = 60,
+    max_retries: int = 4,
+    chunk_size: int = 262144,
+    progress_cb: Any = None,
+    cancel_event: Any = None,
+) -> int:
+    """Stream a URL to dest_path with HTTP Range resume, Retry-After backoff, and cancellation.
+
+    Returns total bytes written.
+    """
+    import http.client
+    import random
+    import time
+
+    ctx = _ssl_context()
+    parent = os.path.dirname(os.path.abspath(dest_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    downloaded = 0
+    total_size = 0
+    last_err: Optional[Exception] = None
+
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Download cancelled")
+
+    for attempt in range(max_retries + 1):
+        _check_cancel()
+        headers = {"User-Agent": PLUGIN_USER_AGENT}
+        mode = "wb"
+        if downloaded > 0:
+            headers["Range"] = f"bytes={downloaded}-"
+            mode = "ab"
+
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                status = getattr(resp, "status", resp.getcode())
+                if downloaded > 0 and status == 200:
+                    # Server ignored Range header; restart cleanly from byte 0
+                    downloaded = 0
+                    mode = "wb"
+
+                cl = resp.headers.get("Content-Length")
+                if cl and cl.isdigit():
+                    cl_val = int(cl)
+                    total_size = downloaded + cl_val if status == 206 else cl_val
+                cr = resp.headers.get("Content-Range")
+                if cr and "/" in cr:
+                    tail = cr.rsplit("/", 1)[1].strip()
+                    if tail.isdigit():
+                        total_size = int(tail)
+
+                with open(dest_path, mode) as out:
+                    while True:
+                        _check_cancel()
+                        chunk = resp.read(chunk_size)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb:
+                            progress_cb(downloaded, total_size)
+
+            if total_size > 0 and downloaded < total_size:
+                raise http.client.IncompleteRead(b"", total_size - downloaded)
+            return downloaded
+        except DownloadCancelled:
+            raise
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and total_size > 0 and downloaded >= total_size:
+                return downloaded
+            if e.code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                last_err = e
+                delay = min(30.0, (2.0 ** attempt) + random.uniform(0.2, 1.0))
+                retry_after = e.headers.get("Retry-After") if e.headers else None
+                if retry_after and retry_after.strip().isdigit():
+                    delay = min(60.0, max(1.0, float(retry_after.strip())))
+                # Sleep in small chunks so cancel remains responsive
+                waited = 0.0
+                while waited < delay:
+                    _check_cancel()
+                    step = min(0.25, delay - waited)
+                    time.sleep(step)
+                    waited += step
+                continue
+            raise HTTPErrorStatus(e.code, f"HTTP {e.code} downloading {url}: {e.reason}") from e
+        except (http.client.IncompleteRead, http.client.HTTPException, urllib.error.URLError, TimeoutError, OSError) as e:
+            last_err = e
+            if attempt < max_retries:
+                delay = min(20.0, (1.5 * (attempt + 1)) + random.uniform(0.1, 0.6))
+                waited = 0.0
+                while waited < delay:
+                    _check_cancel()
+                    step = min(0.25, delay - waited)
+                    time.sleep(step)
+                    waited += step
+                continue
+            break
+
+    raise RuntimeError(
+        f"Download interrupted after {downloaded / (1024 * 1024):.1f} MB"
+        + (f" of {total_size / (1024 * 1024):.1f} MB" if total_size else "")
+        + f": {last_err}"
+    )
 
 
 def http_get_json(url: str, timeout: int = 25) -> Any:
@@ -453,7 +568,9 @@ def dir_size_bytes(path: str) -> int:
 
 
 def safe_extract_zip(zf: zipfile.ZipFile, dest_dir: str, uid: Optional[int] = None, gid: Optional[int] = None) -> None:
-    """Safely extract a ZipFile into dest_dir preventing path traversal."""
+    """Safely extract a ZipFile into dest_dir preventing path traversal, streaming large files."""
+    import shutil
+
     if uid is None or gid is None:
         _, uid, gid, _ = get_target_user_info()
     ensure_dir(dest_dir, uid, gid)
@@ -464,9 +581,20 @@ def safe_extract_zip(zf: zipfile.ZipFile, dest_dir: str, uid: Optional[int] = No
                 ensure_dir(safe_join(dest_dir, rel.rstrip("/")), uid, gid)
             continue
         target = safe_join(dest_dir, rel)
-        ensure_dir(os.path.dirname(target), uid, gid)
-        with zf.open(info, "r") as src:
-            atomic_write_bytes(target, src.read(), uid=uid, gid=gid)
+        parent = os.path.dirname(target)
+        ensure_dir(parent, uid, gid)
+        fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", dir=parent)
+        try:
+            with zf.open(info, "r") as src, os.fdopen(fd, "wb") as dst:
+                shutil.copyfileobj(src, dst, length=262144)
+            chown_path(tmp_path, uid, gid)
+            os.replace(tmp_path, target)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
 
 def parse_semver(version_str: str) -> Tuple[int, int, int]:
